@@ -22,6 +22,12 @@ def app_env(tmp_path, monkeypatch):
         main = importlib.import_module("main")
         from fastapi.testclient import TestClient
 
+        # Tests herméticos: sin notificaciones reales ni consultas a YouTube al terminar descargas
+        from services import jobs, notify
+
+        monkeypatch.setattr(notify, "send_event", lambda *a, **k: None)
+        monkeypatch.setattr(jobs, "_store_loudness", lambda video_id: None)
+
         return TestClient(main.app), tmp_path / "data"
 
     return _make
