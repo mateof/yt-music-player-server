@@ -24,6 +24,7 @@ AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio/best"
 _BASE_OPTS = {
     "quiet": True,
     "no_warnings": True,
+    "noprogress": True,  # sin barras de progreso en los logs
     "noplaylist": True,
     "retries": 3,
     "fragment_retries": 3,
@@ -101,14 +102,43 @@ def invalidate_stream_url(video_id: str) -> None:
         _stream_info_cache.pop(video_id, None)
 
 
+# Descargas de audio en curso (video_id -> carpeta temporal) para poder servirlas
+# mientras se descargan (ver routers/stream.py).
+_active_downloads: dict[str, str] = {}
+_active_lock = threading.Lock()
+
+
+def download_progress_file(video_id: str) -> Path | None:
+    """Fichero que se está escribiendo para `video_id` (``<id>.<ext>.part`` o ya renombrado)."""
+    with _active_lock:
+        folder = _active_downloads.get(video_id)
+    if not folder:
+        return None
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for name in sorted(names, key=lambda n: not n.endswith(".part")):
+        if name.startswith(video_id + ".") and "-Frag" not in name and not name.endswith((".ytdl", ".json")):
+            return Path(folder) / name
+    return None
+
+
 def download_audio_to(video_id: str, dest_dir: Path) -> Path:
-    """Descarga el audio original (sin recodificar) en `dest_dir/<video_id>.<ext>`."""
+    """Descarga el audio original (sin recodificar) en `dest_dir/<video_id>.<ext>`.
+
+    Sin "fixup": el fichero final es byte a byte lo que se va escribiendo en el ``.part``
+    (y lo mismo que sirve el proxy de YouTube), así se puede reproducir mientras baja.
+    """
     temp_dir = _tmp_dir()
+    with _active_lock:
+        _active_downloads[video_id] = temp_dir
     try:
         opts = {
             **_BASE_OPTS,
             "format": AUDIO_FORMAT,
             "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
+            "fixup": "never",
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.extract_info(_watch_url(video_id), download=True)
@@ -122,6 +152,9 @@ def download_audio_to(video_id: str, dest_dir: Path) -> Path:
         shutil.move(os.path.join(temp_dir, downloaded), dest)
         return dest
     finally:
+        with _active_lock:
+            if _active_downloads.get(video_id) == temp_dir:
+                _active_downloads.pop(video_id, None)
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
