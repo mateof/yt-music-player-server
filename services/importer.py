@@ -288,7 +288,7 @@ def parse_csv(text: str) -> dict:
             break
     if not tracks:
         raise ImportFailed("El CSV no contiene canciones")
-    return {"name": name or "Importada", "source": "csv", "tracks": tracks}
+    return {"name": name or "", "source": "csv", "tracks": tracks}
 
 
 _SEPARATORS = re.compile(r"\s+[-–—]\s+|\s*\t\s*")
@@ -311,7 +311,7 @@ def parse_text(text: str) -> dict:
             break
     if not tracks:
         raise ImportFailed("No se encontró ninguna canción. Usa una por línea: «Artista - Título»")
-    return {"name": "Importada", "source": "text", "tracks": tracks}
+    return {"name": "", "source": "text", "tracks": tracks}
 
 
 def parse(url: str | None = None, text: str | None = None) -> dict:

@@ -26,8 +26,23 @@ def _get_ytmusic(require_auth: bool = False) -> YTMusic:
 
 
 def _thumb(item: dict) -> str | None:
-    thumbnails = item.get("thumbnails") or []
-    return thumbnails[-1].get("url") if thumbnails else None
+    # get_watch_playlist (radio, cola) usa "thumbnail"; el resto "thumbnails"
+    thumbnails = item.get("thumbnails") or item.get("thumbnail") or []
+    if isinstance(thumbnails, list) and thumbnails:
+        return thumbnails[-1].get("url")
+    return None
+
+
+def _length_seconds(text: str | None) -> int:
+    """'3:45' / '1:02:03' -> segundos (0 si no se puede)."""
+    if not text or not isinstance(text, str):
+        return 0
+    total = 0
+    for part in text.split(":"):
+        if not part.isdigit():
+            return 0
+        total = total * 60 + int(part)
+    return total
 
 
 def _artists(item: dict) -> list[dict]:
@@ -57,8 +72,8 @@ def _format_song(song: dict, fallback_artist: str = "Unknown Artist") -> dict:
         "album": album,
         "albumId": album.get("id") if album else None,
         "thumbnail": _thumb(song),
-        "duration": song.get("duration"),
-        "durationSeconds": song.get("duration_seconds") or 0,
+        "duration": song.get("duration") or song.get("length"),
+        "durationSeconds": song.get("duration_seconds") or _length_seconds(song.get("duration") or song.get("length")),
         "type": "song",
     }
     if song.get("setVideoId"):

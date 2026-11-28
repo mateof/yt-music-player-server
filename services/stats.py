@@ -212,7 +212,7 @@ def mixes(user_id: str) -> list[dict]:
          "tracks": _ranked_songs(rediscover_rows)},
         {"id": "discover", "title": "Descubre", "description": "Novedades a partir de tus artistas favoritos",
          "tracks": _discover(rows) if rows else []},
-        {"id": "time-of-day", "title": f"Para las {hour}:00",
+        {"id": "time-of-day", "title": f"Para las {hour}:00", "hour": hour,
          "description": "Lo que sueles escuchar a esta hora", "tracks": _ranked_songs(hour_rows)},
     ]
     result = [m for m in result if len(m["tracks"]) >= 3]

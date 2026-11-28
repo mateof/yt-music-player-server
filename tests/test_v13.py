@@ -643,3 +643,15 @@ def test_passkey_login_rate_limit(client):
     origin = {"Origin": "http://localhost:5173"}
     codes = [c.post("/api/auth/passkeys/login/options", headers=origin).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
+
+
+def test_watch_playlist_tracks_have_thumbnail_and_duration():
+    from services.youtube_music import _format_song
+
+    song = _format_song({
+        "videoId": "abcdefghijk", "title": "T", "artists": [{"name": "A", "id": "x"}],
+        "thumbnail": [{"url": "small"}, {"url": "big"}], "length": "3:45",
+    })
+    assert song["thumbnail"] == "big"
+    assert song["duration"] == "3:45"
+    assert song["durationSeconds"] == 225
