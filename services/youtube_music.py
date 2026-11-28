@@ -644,12 +644,18 @@ def search_all(query: str) -> dict:
     out["top"] = None
     keys = {"song": "songs", "video": "videos", "album": "albums", "artist": "artists",
             "playlist": "playlists", "podcast": "podcasts", "episode": "episodes"}
+    top_artist: dict | None = None
     for item in results:
+        if item.get("resultType") in ("song", "video") and not item.get("artists") and top_artist:
+            # Las canciones de la tarjeta del resultado destacado llegan sin artista
+            item = {**item, "artists": [top_artist]}
         formatted = _format_any(item)
         if formatted is None:
             continue
         if item.get("category") == "Top result" and out["top"] is None:
             out["top"] = {"resultType": item.get("resultType"), **formatted}
+            if item.get("resultType") == "artist" and formatted.get("name"):
+                top_artist = {"name": formatted["name"], "id": formatted.get("artistId")}
             continue
         key = keys.get(item.get("resultType"))
         if key:
