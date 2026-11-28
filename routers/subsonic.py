@@ -7,8 +7,13 @@ Cada carpeta de data/ se expone como playlist y como directorio; artistas y
 Si el usuario tiene YouTube Music conectado, sus playlists (y "Me gusta") también
 aparecen como playlists y directorios, con las canciones en streaming desde YouTube:
 ids `ytpl-<playlistId>` para las listas y `yt-<videoId>` para las canciones.
+
+Sus podcasts y canales suscritos salen en la API de podcasts de Subsonic (getPodcasts,
+getNewestPodcasts…) y en la carpeta «Podcasts y canales» (`ytpods`), con ids `ytpod-<id>`;
+los episodios son canciones `yt-<videoId>` que se pueden escuchar y descargar desde la app.
 """
 
+import contextvars
 import hashlib
 import hmac
 import logging
@@ -18,6 +23,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from xml.sax.saxutils import quoteattr
 
@@ -347,6 +353,22 @@ def _remember_song(song: dict) -> None:
             _yt_songs.popitem(last=False)
 
 
+_DURATION_UNITS = {"h": 3600, "m": 60, "s": 1}
+
+
+def _duration_seconds(song: dict) -> int:
+    """Segundos de la canción; los episodios a veces solo traen texto ("1 hr 16 min", "45:10")."""
+    if song.get("durationSeconds"):
+        return int(song["durationSeconds"])
+    text = str(song.get("duration") or "").strip().lower()
+    if re.fullmatch(r"\d+(:\d{1,2}){1,2}", text):
+        total = 0
+        for part in text.split(":"):
+            total = total * 60 + int(part)
+        return total
+    return sum(int(num) * _DURATION_UNITS[unit] for num, unit in re.findall(r"(\d+)\s*([hms])[a-z]*", text))
+
+
 def _yt_song(song: dict, parent: str | None = None) -> dict:
     album = song.get("album") or {}
     return {
@@ -360,7 +382,7 @@ def _yt_song(song: dict, parent: str | None = None) -> dict:
         # yt-dlp prefiere m4a (ver downloader.AUDIO_FORMAT)
         "contentType": "audio/mp4",
         "suffix": "m4a",
-        "duration": int(song.get("durationSeconds") or 0),
+        "duration": _duration_seconds(song),
         "type": "music",
         "mediaType": "song",
     }
@@ -473,8 +495,158 @@ def _hires(url: str) -> str:
     return re.sub(r"=w\d+-h\d+", "=w544-h544", url)
 
 
+# ---------- podcasts y canales de YouTube Music ----------
+
+POD_PREFIX = "ytpod-"
+PODS_DIR = "ytpods"
+PODS_DIR_NAME = "Podcasts y canales"
+_POD_TTL = 15 * 60
+_POD_WORKERS = 6
+
+_pod_lists: dict[str, tuple[float, list[dict]]] = {}
+_pod_details: dict[str, tuple[float, dict]] = {}
+_DATE_FORMATS = ("%b %d, %Y", "%d %b %Y", "%Y-%m-%d", "%B %d, %Y")
+
+
+def _publish_date(text: str | None) -> str | None:
+    """Fecha ISO si YouTube Music la da absoluta ("Jan 15, 2024"); las relativas se omiten."""
+    if not text:
+        return None
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(text.strip(), fmt).replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+        except ValueError:
+            continue
+    return None
+
+
+def _yt_shows(user: User) -> list[dict]:
+    """Podcasts y canales suscritos ([] sin YouTube Music conectado). Caché breve por usuario."""
+    from services import youtube_music as ytm
+
+    now = time.monotonic()
+    with _yt_lock:
+        hit = _pod_lists.get(user.id)
+        if hit and now - hit[0] < _YT_LIST_TTL:
+            return hit[1]
+    shows: dict[str, dict] = {}
+    try:
+        for p in ytm.get_library_podcasts_list(limit=500):
+            if p.get("podcastId"):
+                shows[p["podcastId"]] = {"id": p["podcastId"], "title": p.get("title") or "", "author": p.get("author"),
+                                         "thumbnail": p.get("thumbnail")}
+        for c in ytm.get_library_channels_list(limit=500):
+            if c.get("channelId") and c["channelId"] not in shows:
+                shows[c["channelId"]] = {"id": c["channelId"], "title": c.get("title") or "", "author": c.get("title"),
+                                         "thumbnail": c.get("thumbnail")}
+    except ytm.AuthRequiredError:
+        shows = {}
+    except Exception as e:
+        logger.info("Subsonic: no se pudieron leer los podcasts de YouTube Music: %s", e)
+        return hit[1] if hit else []
+    result = sorted(shows.values(), key=lambda x: x["title"].lower())
+    with _yt_lock:
+        _pod_lists[user.id] = (now, result)
+        for sh in result:
+            if sh.get("thumbnail"):
+                _yt_thumbs[POD_PREFIX + sh["id"]] = sh["thumbnail"]
+    return result
+
+
+def _yt_show(show_id: str) -> dict:
+    """Detalle de un podcast o canal (episodios), con caché de 15 min."""
+    from services import youtube_music as ytm
+
+    now = time.monotonic()
+    with _yt_lock:
+        hit = _pod_details.get(show_id)
+        if hit and now - hit[0] < _POD_TTL:
+            return hit[1]
+    try:
+        data = ytm.get_podcast_details(show_id)
+    except Exception as e:
+        logger.info("Subsonic: podcast %s: %s", show_id, e)
+        if hit:
+            return hit[1]
+        raise SubsonicError(70, "Podcast no encontrado")
+    title = data.get("title") or ""
+    episodes = [e for e in data.get("episodes") or [] if e.get("videoId")]
+    for e in episodes:
+        e["artist"] = e.get("artist") or title
+        _remember_song(e)
+    with _yt_lock:
+        _pod_details[show_id] = (now, data)
+        if data.get("thumbnail"):
+            _yt_thumbs[POD_PREFIX + show_id] = data["thumbnail"]
+    return data
+
+
+def _show_url(show_id: str) -> str:
+    return f"https://www.youtube.com/channel/{show_id}" if show_id.startswith("UC") else f"https://music.youtube.com/browse/{show_id}"
+
+
+def _episode(e: dict, show_id: str, show_title: str) -> dict:
+    data = _yt_song(e, POD_PREFIX + show_id)
+    data.update({
+        "streamId": data["id"],
+        "channelId": POD_PREFIX + show_id,
+        "album": show_title,
+        "description": e.get("description") or None,
+        "publishDate": _publish_date(e.get("date")),
+        "status": "completed",
+        "type": "podcast",
+        "mediaType": "podcast",
+    })
+    return data
+
+
+def _channel(show: dict, detail: dict | None = None, error: str | None = None) -> dict:
+    data = {
+        "id": POD_PREFIX + show["id"],
+        "url": _show_url(show["id"]),
+        "title": (detail or {}).get("title") or show.get("title") or "",
+        "description": (detail or {}).get("description") or None,
+        "coverArt": POD_PREFIX + show["id"],
+        "originalImageUrl": (detail or {}).get("thumbnail") or show.get("thumbnail"),
+        "status": "error" if error else "completed",
+        "errorMessage": error,
+    }
+    if detail is not None:
+        data["episode"] = [_episode(e, show["id"], data["title"])
+                           for e in detail.get("episodes") or [] if e.get("videoId")]
+    return data
+
+
+def _shows_with_details(shows: list[dict]) -> list[tuple[dict, dict | None, str | None]]:
+    """Detalle de varios podcasts en paralelo (manteniendo el usuario de la petición)."""
+    def one(show: dict):
+        try:
+            return show, _yt_show(show["id"]), None
+        except SubsonicError as e:
+            return show, None, e.message
+
+    with ThreadPoolExecutor(max_workers=_POD_WORKERS) as pool:
+        futures = [pool.submit(contextvars.copy_context().run, one, sh) for sh in shows]
+        return [f.result() for f in futures]
+
+
+def _find_show(show_id: str, user: User) -> dict:
+    for sh in _yt_shows(user):
+        if sh["id"] == show_id:
+            return sh
+    return {"id": show_id, "title": "", "thumbnail": None}
+
+
 def _yt_cover(cover_id: str) -> Response:
-    if cover_id.startswith(YT_PL_PREFIX):
+    if cover_id.startswith(POD_PREFIX):
+        url = _yt_thumbs.get(cover_id)
+        if not url:
+            try:
+                _yt_show(cover_id[len(POD_PREFIX):])
+            except SubsonicError:
+                pass
+            url = _yt_thumbs.get(cover_id)
+    elif cover_id.startswith(YT_PL_PREFIX):
         pid = cover_id[len(YT_PL_PREFIX):]
         url = _yt_thumbs.get(pid)
         if not url:
@@ -510,17 +682,65 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
     if method == "getOpenSubsonicExtensions":
         return _respond(params, {"openSubsonicExtensions": [
             {"name": "apiKeyAuthentication", "versions": [1]},
+            {"name": "getPodcastEpisode", "versions": [1]},
             {"name": "formPost", "versions": [1]},
         ]})
     if method == "getUser":
         return _respond(params, {"user": {
             "username": user.name, "email": "", "scrobblingEnabled": True, "adminRole": user.is_admin,
             "settingsRole": False, "downloadRole": True, "uploadRole": False, "playlistRole": False,
-            "coverArtRole": False, "commentRole": False, "podcastRole": False, "streamRole": True,
+            "coverArtRole": False, "commentRole": False, "podcastRole": True, "streamRole": True,
             "jukeboxRole": False, "shareRole": False, "folder": [1],
         }})
     if method == "getMusicFolders":
         return _respond(params, {"musicFolders": {"musicFolder": [{"id": 1, "name": "YT Music Player"}]}})
+
+    if method == "getPodcasts":
+        include = params.get("includeEpisodes", "true").lower() != "false"
+        if params.get("id"):
+            show_id = params["id"].removeprefix(POD_PREFIX)
+            show = _find_show(show_id, user)
+            return _respond(params, {"podcasts": {"channel": [_channel(show, _yt_show(show_id))]}})
+        shows = _yt_shows(user)
+        if include:
+            channels = [_channel(sh, d, err) for sh, d, err in _shows_with_details(shows)]
+        else:
+            channels = [_channel(sh) for sh in shows]
+        return _respond(params, {"podcasts": {"channel": channels}})
+    if method == "getNewestPodcasts":
+        count = _int(params, "count", 20)
+        ranked = []
+        for sh, d, _err in _shows_with_details(_yt_shows(user)):
+            if d:
+                title = d.get("title") or sh.get("title") or ""
+                recent = [e for e in d.get("episodes") or [] if e.get("videoId")][:5]
+                ranked += [(i, _episode(e, sh["id"], title)) for i, e in enumerate(recent)]
+        # Por fecha si la hay; si no (YouTube Music no siempre la da), intercalando programas:
+        # primero el último de cada uno, luego el penúltimo…
+        ranked.sort(key=lambda r: (r[1].get("publishDate") or "", -r[0]), reverse=True)
+        return _respond(params, {"newestPodcasts": {"episode": [e for _, e in ranked][:count]}})
+    if method == "getPodcastEpisode":
+        song = _yt_song_by_id(_require(params, "id"))
+        return _respond(params, {"podcastEpisode": {**_yt_song(song), "streamId": YT_PREFIX + song["videoId"],
+                                                    "status": "completed", "type": "podcast"}})
+    if method == "downloadPodcastEpisode":
+        # Ya se pueden escuchar en streaming; además se precarga en la caché del servidor
+        episode_id = _require(params, "id")
+        if episode_id.startswith(YT_PREFIX):
+            from routers.stream import prefetch
+
+            try:
+                prefetch(episode_id[len(YT_PREFIX):])
+            except Exception as e:
+                logger.info("Subsonic: no se pudo precargar %s: %s", episode_id, e)
+        return _respond(params)
+    if method == "refreshPodcasts":
+        with _yt_lock:
+            _pod_lists.pop(user.id, None)
+            _pod_details.clear()
+        return _respond(params)
+    if method in ("createPodcastChannel", "deletePodcastChannel", "deletePodcastEpisode"):
+        raise SubsonicError(50, "Suscríbete o date de baja desde YouTube Music; aquí se muestran tus suscripciones")
 
     lib = Library()
 
@@ -572,7 +792,19 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
             ]
             children += [{"id": p["id"], "parent": "1", "isDir": True, "title": p["name"], "coverArt": p["coverArt"]}
                          for p in _yt_playlists(lib, user)]
+            if _yt_shows(user):
+                children.append({"id": PODS_DIR, "parent": "1", "isDir": True, "title": PODS_DIR_NAME})
             return _respond(params, {"directory": {"id": "1", "name": "YT Music Player", "child": children}})
+        if dir_id == PODS_DIR:
+            shows = [{"id": POD_PREFIX + sh["id"], "parent": PODS_DIR, "isDir": True, "title": sh["title"],
+                      "artist": sh.get("author"), "coverArt": POD_PREFIX + sh["id"]} for sh in _yt_shows(user)]
+            return _respond(params, {"directory": {"id": PODS_DIR, "parent": "1", "name": PODS_DIR_NAME, "child": shows}})
+        if dir_id.startswith(POD_PREFIX):
+            show_id = dir_id[len(POD_PREFIX):]
+            detail = _yt_show(show_id)
+            title = detail.get("title") or _find_show(show_id, user).get("title") or ""
+            episodes = [_episode(e, show_id, title) for e in detail.get("episodes") or [] if e.get("videoId")]
+            return _respond(params, {"directory": {"id": dir_id, "parent": PODS_DIR, "name": title, "child": episodes}})
         if dir_id.startswith(YT_PL_PREFIX):
             pl = _yt_playlist_full(dir_id[len(YT_PL_PREFIX):], user)
             return _respond(params, {"directory": {"id": dir_id, "parent": "1", "name": pl["name"],
@@ -656,7 +888,7 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
         return FileResponse(path, media_type=content_type_for(track.suffix))
     if method == "getCoverArt":
         cover_id = _require(params, "id")
-        if cover_id.startswith((YT_PREFIX, YT_PL_PREFIX)):
+        if cover_id.startswith((YT_PREFIX, YT_PL_PREFIX, POD_PREFIX)):
             return _yt_cover(cover_id)
         track = lib.by_id.get(cover_id)
         if track is None:

@@ -333,3 +333,64 @@ def test_subsonic_youtube_playlists(client, monkeypatch):
 
     monkeypatch.setattr(ytm, "get_library_playlists", no_auth)
     assert call("getPlaylists")["playlists"]["playlist"] == []
+
+
+def test_subsonic_podcasts(client, monkeypatch):
+    c, _ = client
+    from routers import subsonic
+    from services import youtube_music as ytm
+    from services.users import current_user
+
+    subsonic._pod_lists.clear()
+    subsonic._pod_details.clear()
+    monkeypatch.setattr(ytm, "get_library_podcasts_list", lambda limit=100: [
+        {"podcastId": "MPSPPod1", "title": "Mi podcast", "author": "Autora", "thumbnail": "https://i.ytimg.com/a.jpg"}])
+    monkeypatch.setattr(ytm, "get_library_channels_list", lambda limit=100: [
+        {"channelId": "UCcanal00000000000000000", "title": "Mi canal", "thumbnail": None}])
+    seen_users = []
+
+    def details(pid):
+        seen_users.append(current_user().id)
+        n = 1 if pid.startswith("MPSP") else 2
+        return {"podcastId": pid, "title": "Mi podcast" if n == 1 else "Mi canal", "description": "desc",
+                "thumbnail": "https://i.ytimg.com/b.jpg",
+                "episodes": [{"videoId": f"ep{n}aaaaaaaa", "title": f"Episodio {n}", "artist": "", "durationSeconds": 3600,
+                              "date": "Jan 15, 2024" if n == 1 else "Mar 2, 2024", "thumbnail": None}]}
+
+    monkeypatch.setattr(ytm, "get_podcast_details", details)
+    base = {"apiKey": "admin-token", "f": "json"}
+
+    def call(method, **extra):
+        return c.get(f"/rest/{method}", params={**base, **extra}).json()["subsonic-response"]
+
+    chans = call("getPodcasts")["podcasts"]["channel"]
+    assert [ch["title"] for ch in chans] == ["Mi canal", "Mi podcast"]
+    ep = chans[1]["episode"][0]
+    assert ep["streamId"] == "yt-ep1aaaaaaaa" and ep["status"] == "completed" and ep["publishDate"] == "2024-01-15T00:00:00Z"
+    assert ep["artist"] == "Mi podcast" and ep["duration"] == 3600
+    assert set(seen_users) == {"admin"}  # el usuario llega a los hilos paralelos
+    assert "episode" not in call("getPodcasts", includeEpisodes="false")["podcasts"]["channel"][0]
+    one = call("getPodcasts", id="ytpod-MPSPPod1")["podcasts"]["channel"]
+    assert len(one) == 1 and one[0]["episode"][0]["title"] == "Episodio 1"
+    newest = call("getNewestPodcasts", count=5)["newestPodcasts"]["episode"]
+    assert [e["title"] for e in newest] == ["Episodio 2", "Episodio 1"]
+    assert call("getPodcastEpisode", id="yt-ep2aaaaaaaa")["podcastEpisode"]["title"] == "Episodio 2"
+    root = call("getMusicDirectory", id="1")["directory"]["child"]
+    assert root[-1]["id"] == "ytpods"
+    shows = call("getMusicDirectory", id="ytpods")["directory"]["child"]
+    assert [s["id"] for s in shows] == ["ytpod-UCcanal00000000000000000", "ytpod-MPSPPod1"]
+    assert call("getMusicDirectory", id="ytpod-MPSPPod1")["directory"]["child"][0]["id"] == "yt-ep1aaaaaaaa"
+    import routers.stream as stream_mod
+
+    pre = []
+    monkeypatch.setattr(stream_mod, "prefetch", lambda vid: pre.append(vid))
+    assert call("downloadPodcastEpisode", id="yt-ep1aaaaaaaa")["status"] == "ok" and pre == ["ep1aaaaaaaa"]
+    assert call("createPodcastChannel", url="x")["status"] == "failed"
+    assert call("refreshPodcasts")["status"] == "ok"
+
+
+def test_subsonic_duration_text():
+    from routers.subsonic import _duration_seconds as d
+
+    assert d({"durationSeconds": 12, "duration": "1 hr"}) == 12
+    assert d({"duration": "1 hr 16 min"}) == 4560 and d({"duration": "1:02:03"}) == 3723 and d({"duration": None}) == 0
