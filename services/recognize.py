@@ -1,10 +1,17 @@
-"""Reconocer canciones: ffmpeg -> wav, fpcalc (Chromaprint) -> AcoustID -> búsqueda en YouTube Music."""
+"""Reconocer canciones: ffmpeg -> wav -> huella Chromaprint -> AcoustID -> búsqueda en YouTube Music.
+
+La huella se calcula con `fpcalc` si está instalado o, si no, con el muxer `chromaprint`
+de ffmpeg (la imagen Docker lleva un ffmpeg mínimo compilado con Chromaprint y sin fpcalc).
+Ambos usan el mismo algoritmo por defecto y la misma codificación (comprimida + base64).
+"""
 
 import json
 import logging
 import shutil
 import subprocess
 import tempfile
+import wave
+from functools import lru_cache
 from pathlib import Path
 
 import httpx
@@ -25,8 +32,44 @@ class RecognizeError(Exception):
         self.detail = detail
 
 
+@lru_cache(maxsize=1)
+def _ffmpeg_has_chromaprint() -> bool:
+    if not shutil.which("ffmpeg"):
+        return False
+    try:
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-muxers"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(line.split()[1:2] == ["chromaprint"] for line in r.stdout.splitlines() if line.strip())
+
+
+def chromaprint_available() -> bool:
+    """Hay forma de calcular huellas: fpcalc o ffmpeg con el muxer chromaprint."""
+    return bool(shutil.which("ffmpeg")) and (bool(shutil.which("fpcalc")) or _ffmpeg_has_chromaprint())
+
+
 def available() -> bool:
-    return bool(config.ACOUSTID_API_KEY) and bool(shutil.which("fpcalc")) and bool(shutil.which("ffmpeg"))
+    return bool(config.ACOUSTID_API_KEY) and chromaprint_available()
+
+
+def _wav_seconds(path: Path) -> float:
+    with wave.open(str(path), "rb") as w:
+        return w.getnframes() / float(w.getframerate() or 1)
+
+
+def _fingerprint_wav(wav: Path) -> str:
+    if shutil.which("fpcalc"):
+        fp = subprocess.run(["fpcalc", "-json", str(wav)], capture_output=True, timeout=60)
+        if fp.returncode == 0:
+            return json.loads(fp.stdout)["fingerprint"]
+    fp = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-i", str(wav), "-f", "chromaprint", "-fp_format", "base64", "-"],
+        capture_output=True, timeout=60,
+    )
+    out = fp.stdout.decode("ascii", "ignore").strip()
+    if fp.returncode != 0 or not out:
+        raise RecognizeError(400, "No se pudo calcular la huella del audio")
+    return out
 
 
 def fingerprint(audio: bytes, suffix: str = ".webm") -> tuple[int, str]:
@@ -42,14 +85,10 @@ def fingerprint(audio: bytes, suffix: str = ".webm") -> tuple[int, str]:
         )
         if conv.returncode != 0 or not wav.exists():
             raise RecognizeError(400, "No se pudo leer el audio (formatos: webm, ogg, mp4, wav)")
-        fp = subprocess.run(["fpcalc", "-json", str(wav)], capture_output=True, timeout=60)
-        if fp.returncode != 0:
-            raise RecognizeError(400, "No se pudo calcular la huella del audio")
-        data = json.loads(fp.stdout)
-    duration = int(round(float(data.get("duration") or 0)))
-    if duration < MIN_SECONDS:
-        raise RecognizeError(400, "La grabación es demasiado corta (graba entre 5 y 20 s)")
-    return duration, data["fingerprint"]
+        duration = int(round(_wav_seconds(wav)))
+        if duration < MIN_SECONDS:
+            raise RecognizeError(400, "La grabación es demasiado corta (graba entre 5 y 20 s)")
+        return duration, _fingerprint_wav(wav)
 
 
 def lookup(duration: int, fp: str) -> dict | None:
@@ -81,7 +120,7 @@ def lookup(duration: int, fp: str) -> dict | None:
 
 def recognize(audio: bytes, filename: str | None) -> dict:
     if not available():
-        raise RecognizeError(501, "Reconocimiento no disponible (falta ACOUSTID_API_KEY o fpcalc)")
+        raise RecognizeError(501, "Reconocimiento no disponible (falta ACOUSTID_API_KEY o Chromaprint)")
     suffix = Path(filename or "").suffix.lower()
     if suffix not in (".webm", ".ogg", ".oga", ".opus", ".mp4", ".m4a", ".wav", ".mp3", ".aac"):
         suffix = ".webm"

@@ -19,6 +19,7 @@ from services.downloader import (
     cleanup_temp,
     download_as_mp3,
     download_audio_to,
+    download_progress_file,
     get_audio_stream_url,
     invalidate_stream_url,
 )
@@ -40,6 +41,80 @@ def _fill_cache_background(video_id: str) -> None:
     threading.Thread(
         target=ensure_cached, args=(video_id, download_audio_to), daemon=True, name=f"cache-{video_id}"
     ).start()
+
+
+_TAIL_CHUNK = 256 * 1024
+_TAIL_POLL = 0.25
+_TAIL_START_TIMEOUT = 120
+
+
+def _read_chunk(path: Path, offset: int) -> bytes:
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            return f.read(_TAIL_CHUNK)
+    except OSError:
+        return b""
+
+
+def _range_start(range_header: str | None) -> int:
+    if not range_header or not range_header.startswith("bytes="):
+        return 0
+    try:
+        return int(range_header[6:].split("-", 1)[0] or 0)
+    except ValueError:
+        return 0
+
+
+async def _tail_download(video_id: str):
+    """Envía el audio según lo va escribiendo yt-dlp y termina cuando la descarga acaba."""
+    offset = 0
+    while True:
+        done = not is_filling(video_id)
+        path = get_cached_path(video_id) if done else download_progress_file(video_id)
+        if path is not None:
+            chunk = await run_in_threadpool(_read_chunk, path, offset)
+            if chunk:
+                offset += len(chunk)
+                yield chunk
+                continue
+        if done:
+            return
+        await asyncio.sleep(_TAIL_POLL)
+
+
+async def _progressive_response(video_id: str):
+    """Plan B progresivo: arranca la descarga a la caché y la sirve mientras baja.
+
+    Devuelve None si la descarga no llega a empezar. Sin Content-Length ni Range
+    (el tamaño final aún no se conoce): el navegador reproduce según llega y puede
+    moverse por lo ya descargado; al terminar, la canción queda en caché con Range.
+    """
+    _fill_cache_background(video_id)
+    started_at = time.monotonic()
+    deadline = started_at + _TAIL_START_TIMEOUT
+    while time.monotonic() < deadline:
+        cached = get_cached_path(video_id)
+        if cached:
+            return _file_response(cached)
+        part = download_progress_file(video_id)
+        if part is not None:
+            try:
+                started = part.stat().st_size > 0
+            except OSError:
+                started = False
+            if started:
+                ext = Path(part.name.removesuffix(".part")).suffix
+                return StreamingResponse(
+                    _tail_download(video_id),
+                    media_type=content_type_for(ext),
+                    headers={"Cache-Control": "no-store", "Accept-Ranges": "none"},
+                )
+        elif not is_filling(video_id) and time.monotonic() - started_at > 2:
+            # el hilo de descarga terminó (o falló) sin llegar a escribir nada
+            return None
+        await asyncio.sleep(_TAIL_POLL)
+    return None
 
 
 def _file_response(path) -> FileResponse:
@@ -110,7 +185,17 @@ async def stream_audio(video_id: str, request: Request):
         logger.warning("Stream %s: origen respondió %s, descargando completo", video_id, upstream.status_code)
         await upstream.aclose()
 
-    # Plan B: descarga completa a la caché (o a temporal si la caché está desactivada)
+    # Plan B: descargar a la caché sirviendo el audio mientras baja (si se pide desde el
+    # principio); un salto (Range > 0) espera a la descarga completa para servir con Range.
+    if get_cache_settings()["enabled"] and _range_start(range_header) == 0:
+        response = await _progressive_response(video_id)
+        if response is not None:
+            return response
+        cached = get_cached_path(video_id)
+        if cached:
+            return _file_response(cached)
+        raise HTTPException(status_code=502, detail="No se pudo obtener el audio de YouTube")
+
     if get_cache_settings()["enabled"]:
         path = await run_in_threadpool(ensure_cached, video_id, download_audio_to)
         if path:

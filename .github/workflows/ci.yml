@@ -46,7 +46,11 @@ jobs:
           curl -fs localhost:8000/api/health | grep -q '"features":\['
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/api/local/playlists)" = 401
           curl -fs -H 'X-API-Key: ci-token' localhost:8000/api/local/playlists
-          docker exec api sh -c 'deno --version && ffmpeg -version | head -1 && fpcalc -version && id -u'
+          docker exec api sh -c 'deno --version && ffmpeg -version | head -1 && id -u'
+          docker cp tests/docker_smoke.py api:/tmp/docker_smoke.py
+          docker cp tests/fixtures/thumb.webp api:/tmp/thumb.webp
+          docker exec -w /app api python /tmp/docker_smoke.py /tmp/thumb.webp
+          docker image ls yt-music-api:ci
           test "$(docker exec api stat -c %u /proc/1)" = 1000
           test "$(stat -c %u data)" = 1000
       - name: Logs
