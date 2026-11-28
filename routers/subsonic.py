@@ -578,6 +578,16 @@ def _yt_show(show_id: str) -> dict:
         if hit:
             return hit[1]
         raise SubsonicError(70, "Podcast no encontrado")
+    # Un canal con un solo podcast: la lista completa de episodios y la descripción están en él
+    pods = data.get("podcasts") or []
+    if data.get("type") == "channel" and len(pods) == 1:
+        try:
+            pod = ytm.get_podcast_details(pods[0])
+            if len(pod.get("episodes") or []) >= len(data.get("episodes") or []):
+                data = {**data, "episodes": pod["episodes"], "description": data.get("description") or pod.get("description"),
+                        "thumbnail": data.get("thumbnail") or pod.get("thumbnail")}
+        except Exception as e:
+            logger.info("Subsonic: podcast %s del canal %s: %s", pods[0], show_id, e)
     title = data.get("title") or ""
     episodes = [e for e in data.get("episodes") or [] if e.get("videoId")]
     for e in episodes:
@@ -594,14 +604,111 @@ def _show_url(show_id: str) -> str:
     return f"https://www.youtube.com/channel/{show_id}" if show_id.startswith("UC") else f"https://music.youtube.com/browse/{show_id}"
 
 
+# ---------- fecha y duración exactas de los episodios ----------
+# La lista de episodios de YouTube Music no trae fecha (en su lugar, las visualizaciones) y la
+# duración viene en texto. get_song sí las da, pero cuesta ~1 s por episodio: se guardan en la
+# base de datos (no cambian), se piden en el momento solo las que hacen falta para la pantalla
+# y el resto se completa en segundo plano.
+
+META_SCOPE = "episode_meta"
+META_RETRY = 24 * 3600
+_META_SYNC_WORKERS = 8
+_meta_mem: dict[str, dict] = {}
+_meta_pending: set[str] = set()
+_meta_bg = ThreadPoolExecutor(max_workers=3, thread_name_prefix="episode-meta")
+
+
+def _iso_utc(text: str | None) -> str | None:
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return _publish_date(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _cached_meta(video_id: str) -> dict | None:
+    meta = _meta_mem.get(video_id)
+    if meta is None:
+        meta = db.get_setting(video_id, None, scope=META_SCOPE)
+        if meta is not None:
+            _meta_mem[video_id] = meta
+    if meta and meta.get("failed") and time.time() - meta["failed"] > META_RETRY:
+        return None
+    return meta
+
+
+def _fetch_meta(video_id: str) -> dict:
+    from services import youtube_music as ytm
+
+    try:
+        song = ytm._get_ytmusic().get_song(video_id)
+        micro = (song.get("microformat") or {}).get("microformatDataRenderer") or {}
+        details = song.get("videoDetails") or {}
+        meta = {
+            "date": _iso_utc(micro.get("publishDate") or micro.get("uploadDate")),
+            "seconds": int(details.get("lengthSeconds") or 0) or None,
+            "views": int(details.get("viewCount") or 0) or None,
+        }
+        if not meta["date"] and not meta["seconds"]:
+            meta = {"failed": time.time()}
+    except Exception as e:
+        logger.info("Subsonic: sin metadatos de %s: %s", video_id, e)
+        meta = {"failed": time.time()}
+    _meta_mem[video_id] = meta
+    try:
+        db.set_setting(video_id, meta, scope=META_SCOPE)
+    except Exception:
+        pass
+    return meta
+
+
+def _fetch_meta_bg(video_id: str) -> None:
+    try:
+        _fetch_meta(video_id)
+    finally:
+        with _yt_lock:
+            _meta_pending.discard(video_id)
+
+
+def _ensure_meta(video_ids: list[str], wait: int = 0) -> None:
+    """Pide los metadatos que falten: los `wait` primeros ahora (en paralelo), el resto en 2.º plano."""
+    missing = [v for v in dict.fromkeys(video_ids) if v and _cached_meta(v) is None]
+    if not missing:
+        return
+    now_ids, later = missing[:wait], missing[wait:]
+    if now_ids:
+        with ThreadPoolExecutor(max_workers=_META_SYNC_WORKERS) as pool:
+            list(pool.map(_fetch_meta, now_ids))
+    with _yt_lock:
+        queue = [v for v in later if v not in _meta_pending]
+        _meta_pending.update(queue)
+    for v in queue:
+        _meta_bg.submit(_fetch_meta_bg, v)
+
+
+def _episode_ids(detail: dict | None, limit: int | None = None) -> list[str]:
+    eps = [e["videoId"] for e in (detail or {}).get("episodes") or [] if e.get("videoId")]
+    return eps[:limit] if limit else eps
+
+
 def _episode(e: dict, show_id: str, show_title: str) -> dict:
+    meta = _cached_meta(e["videoId"]) or {}
     data = _yt_song(e, POD_PREFIX + show_id)
+    date = meta.get("date") or _publish_date(e.get("date"))
+    if meta.get("seconds"):
+        data["duration"] = meta["seconds"]
     data.update({
         "streamId": data["id"],
         "channelId": POD_PREFIX + show_id,
         "album": show_title,
         "description": e.get("description") or None,
-        "publishDate": _publish_date(e.get("date")),
+        "publishDate": date,
+        "created": date,
+        "year": int(date[:4]) if date else None,
         "status": "completed",
         "type": "podcast",
         "mediaType": "podcast",
@@ -709,17 +816,24 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
         if params.get("id"):
             show_id = params["id"].removeprefix(POD_PREFIX)
             show = _find_show(show_id, user)
-            return _respond(params, {"podcasts": {"channel": [_channel(show, _yt_show(show_id))]}})
+            detail = _yt_show(show_id)
+            _ensure_meta(_episode_ids(detail), wait=30)
+            return _respond(params, {"podcasts": {"channel": [_channel(show, detail)]}})
         shows = _yt_shows(user)
         if include:
-            channels = [_channel(sh, d, err) for sh, d, err in _shows_with_details(shows)]
+            details = _shows_with_details(shows)
+            _ensure_meta([v for _, d, _ in details for v in _episode_ids(d, 3)], wait=60)
+            _ensure_meta([v for _, d, _ in details for v in _episode_ids(d)])
+            channels = [_channel(sh, d, err) for sh, d, err in details]
         else:
             channels = [_channel(sh) for sh in shows]
         return _respond(params, {"podcasts": {"channel": channels}})
     if method == "getNewestPodcasts":
         count = _int(params, "count", 20)
         ranked = []
-        for sh, d, _err in _shows_with_details(_yt_shows(user)):
+        details = _shows_with_details(_yt_shows(user))
+        _ensure_meta([v for _, d, _ in details for v in _episode_ids(d, 5)], wait=100)
+        for sh, d, _err in details:
             if d:
                 title = d.get("title") or sh.get("title") or ""
                 recent = [e for e in d.get("episodes") or [] if e.get("videoId")][:5]
@@ -811,6 +925,7 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
         if dir_id.startswith(POD_PREFIX):
             show_id = dir_id[len(POD_PREFIX):]
             detail = _yt_show(show_id)
+            _ensure_meta(_episode_ids(detail), wait=30)
             title = detail.get("title") or _find_show(show_id, user).get("title") or ""
             episodes = [_episode(e, show_id, title) for e in detail.get("episodes") or [] if e.get("videoId")]
             return _respond(params, {"directory": {"id": dir_id, "parent": PODS_DIR, "name": title, "child": episodes}})
