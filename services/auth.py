@@ -11,56 +11,61 @@ import time
 
 from ytmusicapi import YTMusic
 
-from config import AUTH_FILE
+import db
+from services.users import User, current_user
 
 logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
-_cached: tuple[float, YTMusic] | None = None  # (mtime, instancia)
+_cached: dict[str, tuple[float, YTMusic]] = {}  # user_id -> (mtime, instancia)
 
 
-def _read_auth() -> dict | None:
+def _user(user: User | None) -> User:
+    return user or current_user()
+
+
+def _read_auth(user: User | None = None) -> dict | None:
     try:
-        with open(AUTH_FILE, "r", encoding="utf-8") as f:
+        with open(_user(user).auth_file, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
 
 
-def is_authenticated() -> bool:
+def is_authenticated(user: User | None = None) -> bool:
     """Hay credenciales sólo si browser.json existe y contiene una cookie."""
-    data = _read_auth()
+    data = _read_auth(user)
     return bool(data and str(data.get("cookie", "")).strip())
 
 
-def get_authenticated_ytmusic() -> YTMusic | None:
-    """Instancia autenticada, cacheada mientras browser.json no cambie."""
-    global _cached
-    if not is_authenticated():
+def get_authenticated_ytmusic(user: User | None = None) -> YTMusic | None:
+    """Instancia autenticada del usuario, cacheada mientras su browser.json no cambie."""
+    user = _user(user)
+    if not is_authenticated(user):
         return None
     try:
-        mtime = AUTH_FILE.stat().st_mtime
+        mtime = user.auth_file.stat().st_mtime
     except OSError:
         return None
     with _lock:
-        if _cached and _cached[0] == mtime:
-            return _cached[1]
+        cached = _cached.get(user.id)
+        if cached and cached[0] == mtime:
+            return cached[1]
         try:
-            with open(AUTH_FILE, "r", encoding="utf-8") as f:
+            with open(user.auth_file, "r", encoding="utf-8") as f:
                 instance = YTMusic(f.read())
         except Exception as e:  # credenciales corruptas
-            logger.warning("No se pudo crear YTMusic autenticado: %s", type(e).__name__)
-            _cached = None
+            logger.warning("No se pudo crear YTMusic autenticado (%s): %s", user.name, type(e).__name__)
+            _cached.pop(user.id, None)
             return None
-        _cached = (mtime, instance)
+        _cached[user.id] = (mtime, instance)
         return instance
 
 
-def _invalidate() -> None:
-    global _cached
+def _invalidate(user: User | None = None) -> None:
     with _lock:
-        _cached = None
+        _cached.pop(_user(user).id, None)
 
 
 def _generate_sapisid_hash(sapisid: str, origin: str = "https://music.youtube.com") -> str:
@@ -167,12 +172,14 @@ def _parse_headers_to_auth(headers_raw: str) -> dict:
     }
 
 
-def save_credentials(headers_raw: str) -> dict:
+def save_credentials(headers_raw: str, user: User | None = None) -> dict:
     """Guardar credenciales a partir de headers, cookies string o JSON de EditThisCookie."""
     from ytmusicapi import setup
 
-    AUTH_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp_file = AUTH_FILE.with_suffix(".json.tmp")
+    user = _user(user)
+    auth_file = user.auth_file
+    auth_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_file = auth_file.with_suffix(".json.tmp")
     try:
         input_type = _detect_input_type(headers_raw)
         logger.info("Login: tipo de entrada detectado=%s, longitud=%d", input_type, len(headers_raw))
@@ -199,9 +206,10 @@ def save_credentials(headers_raw: str) -> dict:
                 "Autenticación fallida. Las cookies pueden estar incompletas o expiradas."
             ) from e
 
-        tmp_file.replace(AUTH_FILE)
-        _invalidate()
-        logger.info("Credenciales guardadas correctamente")
+        tmp_file.replace(auth_file)
+        _invalidate(user)
+        _set_status(user, expired=False)
+        logger.info("Credenciales de YouTube Music guardadas (%s)", user.name)
         return {"success": True, "message": "Autenticación guardada correctamente"}
     except Exception as e:
         logger.warning("Login fallido: %s", e)
@@ -216,19 +224,89 @@ def save_credentials(headers_raw: str) -> dict:
             pass
 
 
-def logout() -> dict:
+def logout(user: User | None = None) -> dict:
+    user = _user(user)
     try:
-        AUTH_FILE.unlink(missing_ok=True)
-        _invalidate()
+        user.auth_file.unlink(missing_ok=True)
+        _invalidate(user)
+        db.execute("DELETE FROM auth_status WHERE user_id=?", (user.id,))
         return {"success": True, "message": "Sesión cerrada correctamente"}
     except OSError as e:
         logger.error("Error al cerrar sesión: %s", e)
         return {"success": False, "message": "Error al cerrar sesión"}
 
 
-def get_auth_status() -> dict:
-    if not is_authenticated():
-        return {"authenticated": False, "message": "No autenticado"}
-    if get_authenticated_ytmusic() is None:
-        return {"authenticated": False, "message": "Credenciales inválidas o expiradas"}
-    return {"authenticated": True, "message": "Autenticado"}
+def _set_status(user: User, expired: bool) -> None:
+    db.execute(
+        "INSERT INTO auth_status(user_id, expired, last_check) VALUES(?,?,?) "
+        "ON CONFLICT(user_id) DO UPDATE SET expired=excluded.expired, last_check=excluded.last_check",
+        (user.id, int(expired), db.now_iso()),
+    )
+
+
+def _stored_status(user: User) -> tuple[bool, str | None]:
+    row = db.query_one("SELECT expired, last_check FROM auth_status WHERE user_id=?", (user.id,))
+    return (bool(row["expired"]), row["last_check"]) if row else (False, None)
+
+
+_NETWORK_HINTS = ("timeout", "timed out", "connection", "temporarily", "name resolution", "max retries")
+
+
+def check_credentials(user: User | None = None) -> bool | None:
+    """Comprueba contra YouTube si las cookies siguen siendo válidas.
+
+    Devuelve True/False, o None si no hay credenciales o el fallo no es concluyente (red).
+    Notifica cuando pasan de válidas a caducadas.
+    """
+    user = _user(user)
+    if not is_authenticated(user):
+        return None
+    yt = get_authenticated_ytmusic(user)
+    was_expired, _ = _stored_status(user)
+    if yt is None:
+        valid = False
+    else:
+        try:
+            yt.get_library_playlists(limit=1)
+            valid = True
+        except Exception as e:
+            text = f"{type(e).__name__}: {e}".lower()
+            if any(w in text for w in _NETWORK_HINTS):
+                logger.info("Comprobación de cookies no concluyente (%s): %s", user.name, e)
+                return None
+            valid = False
+    _set_status(user, expired=not valid)
+    if not valid and not was_expired:
+        logger.warning("Las cookies de YouTube Music de %s han caducado", user.name)
+        from services import notify
+
+        notify.send_event(
+            "cookies_expired",
+            "Cookies de YouTube Music caducadas",
+            f"Las credenciales de YouTube Music de «{user.name}» ya no son válidas. Vuelve a iniciar sesión.",
+        )
+    return valid
+
+
+def check_all_users() -> None:
+    from services.users import all_known_users
+
+    for user in all_known_users():
+        try:
+            check_credentials(user)
+        except Exception:
+            logger.exception("Error comprobando cookies de %s", user.name)
+
+
+def get_auth_status(user: User | None = None) -> dict:
+    user = _user(user)
+    expired, last_check = _stored_status(user)
+    base = {"expired": False, "last_check": last_check}
+    if not is_authenticated(user):
+        return {"authenticated": False, "message": "No autenticado", **base}
+    if get_authenticated_ytmusic(user) is None:
+        return {"authenticated": False, "message": "Credenciales inválidas o expiradas", **base, "expired": True}
+    if expired:
+        return {"authenticated": True, "message": "Las cookies han caducado; vuelve a iniciar sesión",
+                **base, "expired": True}
+    return {"authenticated": True, "message": "Autenticado", **base}

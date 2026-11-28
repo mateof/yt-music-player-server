@@ -1,9 +1,11 @@
 """Autenticación con YouTube Music (cookies del navegador)."""
 
+from typing import Optional
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from services.auth import get_auth_status, logout, save_credentials
+from services.auth import check_credentials, get_auth_status, logout, save_credentials
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -20,6 +22,8 @@ class AuthResponse(BaseModel):
 class AuthStatusResponse(BaseModel):
     authenticated: bool
     message: str
+    expired: bool = False
+    last_check: Optional[str] = None
 
 
 @router.get("/status", response_model=AuthStatusResponse)
@@ -36,6 +40,13 @@ def login(request: LoginRequest):
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["message"])
     return result
+
+
+@router.post("/check", response_model=AuthStatusResponse)
+def auth_check():
+    """Comprueba ahora contra YouTube si las cookies siguen siendo válidas."""
+    check_credentials()
+    return get_auth_status()
 
 
 @router.post("/logout", response_model=AuthResponse)
