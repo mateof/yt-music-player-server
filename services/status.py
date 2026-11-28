@@ -52,7 +52,9 @@ def redact(text: str) -> str:
     text = str(text)
     for pattern, repl in _REDACTIONS:
         text = pattern.sub(repl, text)
-    tokens = [t for t in (config.API_TOKEN, config.ACOUSTID_API_KEY) if t and len(t) >= 6]
+    from services import recognize
+
+    tokens = [t for t in (config.API_TOKEN, recognize.api_key()) if t and len(t) >= 6]
     for t in tokens:
         text = text.replace(t, "[redactado]")
     return text[:2000]

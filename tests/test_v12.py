@@ -268,3 +268,68 @@ def test_logout_can_be_undone(client, monkeypatch):
     assert config.AUTH_FILE.exists()
     assert c.get("/api/auth/status", headers=ADMIN).json()["can_restore"] is False
     assert c.post("/api/auth/restore", headers=ADMIN).status_code == 400
+
+
+def test_subsonic_youtube_playlists(client, monkeypatch):
+    c, _ = client
+    import httpx
+
+    from routers import subsonic
+    from services import youtube_music as ytm
+
+    subsonic._yt_lists.clear()
+    song = {"videoId": "abcdefghijk", "title": "Canción YT", "artist": "Grupo YT", "album": {"name": "Disco", "id": "x"},
+            "durationSeconds": 200, "thumbnail": "https://lh3.googleusercontent.com/foo=w60-h60-l90-rj"}
+    monkeypatch.setattr(ytm, "get_library_playlists", lambda limit=500: [
+        {"playlistId": "PL1", "title": "Mi lista", "thumbnail": "https://i.ytimg.com/vi/x/hq.jpg", "trackCount": 1},
+        {"playlistId": "LM", "title": "Liked", "thumbnail": None, "trackCount": 9},
+    ])
+    monkeypatch.setattr(ytm, "get_playlist", lambda pid, limit=5000: {"playlistId": pid, "title": "Mi lista", "tracks": [song]})
+    base = {"apiKey": "admin-token", "f": "json"}
+
+    def call(method, **extra):
+        return c.get(f"/rest/{method}", params={**base, **extra}).json()["subsonic-response"]
+
+    lists = call("getPlaylists")["playlists"]["playlist"]
+    assert [p["name"] for p in lists] == ["Me gusta", "Mi lista"]
+    assert lists[1]["id"] == "ytpl-PL1" and lists[1]["songCount"] == 1
+    pl = call("getPlaylist", id="ytpl-PL1")["playlist"]
+    entry = pl["entry"][0]
+    assert entry["id"] == "yt-abcdefghijk" and entry["album"] == "Disco" and entry["duration"] == 200
+    assert call("getMusicDirectory", id="1")["directory"]["child"][-1]["id"] == "ytpl-PL1"
+    assert call("getMusicDirectory", id="ytpl-PL1")["directory"]["child"][0]["title"] == "Canción YT"
+    assert call("getSong", id="yt-abcdefghijk")["song"]["artist"] == "Grupo YT"
+
+    asked = []
+
+    def fake_get(url):
+        asked.append(url)
+        return httpx.Response(200, content=b"img", headers={"content-type": "image/jpeg"}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(subsonic._cover_http, "get", fake_get)
+    r = c.get("/rest/getCoverArt", params={**base, "id": "yt-abcdefghijk"})
+    assert r.status_code == 200 and r.content == b"img" and asked[-1].endswith("=w544-h544-l90-rj")
+    assert c.get("/rest/getCoverArt", params={**base, "id": "ytpl-PL1"}).content == b"img"
+
+    from fastapi.responses import Response as FResponse
+
+    import routers.stream as stream_mod
+
+    async def fake_stream(video_id, request):
+        return FResponse(content=video_id.encode(), media_type="audio/mp4")
+
+    monkeypatch.setattr(stream_mod, "stream_audio", fake_stream)
+    assert c.get("/rest/stream.view", params={**base, "id": "yt-abcdefghijk"}).content == b"abcdefghijk"
+
+    assert call("scrobble", id="yt-abcdefghijk")["status"] == "ok"
+    hist = c.get("/api/me/history", headers=ADMIN).json()["items"][0]
+    assert (hist["title"], hist["videoId"] if "videoId" in hist else hist.get("video_id")) == ("Canción YT", "abcdefghijk")
+
+    # Sin YouTube Music conectado: solo las carpetas descargadas
+    subsonic._yt_lists.clear()
+
+    def no_auth(limit=500):
+        raise ytm.AuthRequiredError("x")
+
+    monkeypatch.setattr(ytm, "get_library_playlists", no_auth)
+    assert call("getPlaylists")["playlists"]["playlist"] == []
