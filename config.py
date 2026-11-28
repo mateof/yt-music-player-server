@@ -18,6 +18,9 @@ INTERNAL_DIRS = {"_cache", "_tmp"}
 # Token opcional para proteger la API. Vacío = API abierta.
 API_TOKEN = os.getenv("API_TOKEN", "").strip()
 
+# Contraseña Subsonic fija para el admin/default (opcional; si no, se genera una por usuario)
+SUBSONIC_PASSWORD = os.getenv("SUBSONIC_PASSWORD", "").strip()
+
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 
 AUDIO_EXTENSIONS = (".mp3", ".m4a", ".webm", ".opus", ".ogg", ".wav")
