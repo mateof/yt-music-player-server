@@ -15,6 +15,8 @@ import config
 _local = threading.local()
 _init_lock = threading.Lock()
 _initialized_for: str | None = None
+_generation = 0
+_all_conns: list[sqlite3.Connection] = []
 
 SCHEMA = [
     """
@@ -122,7 +124,103 @@ SCHEMA = [
         has_cover INTEGER NOT NULL DEFAULT 0
     )
     """,
+    # ---------- v1.3.0 ----------
+    """
+    CREATE TABLE IF NOT EXISTS party (
+        code TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        allow_guests_search INTEGER NOT NULL DEFAULT 1,
+        max_per_guest INTEGER NOT NULL DEFAULT 10,
+        now_playing TEXT,             -- JSON
+        created_at TEXT NOT NULL,
+        last_activity TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS party_guests (
+        id TEXT PRIMARY KEY,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS party_items (
+        id TEXT PRIMARY KEY,
+        code TEXT NOT NULL,
+        video_id TEXT NOT NULL,
+        title TEXT,
+        artist TEXT,
+        thumbnail TEXT,
+        duration REAL,
+        added_by TEXT,
+        guest_id TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS party_items_code ON party_items(code)",
+    """
+    CREATE TABLE IF NOT EXISTS party_votes (
+        item_id TEXT NOT NULL,
+        guest_id TEXT NOT NULL,
+        value INTEGER NOT NULL,
+        PRIMARY KEY (item_id, guest_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS passkeys (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        credential_id TEXT NOT NULL UNIQUE,   -- base64url
+        public_key BLOB NOT NULL,
+        sign_count INTEGER NOT NULL DEFAULT 0,
+        name TEXT NOT NULL,
+        transports TEXT,
+        created_at TEXT NOT NULL,
+        last_used TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        passkey_id TEXT,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        last_used TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS webauthn_challenges (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,           -- 'register' | 'login'
+        user_id TEXT,
+        challenge TEXT NOT NULL,      -- base64url
+        rp_id TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        name TEXT,
+        expires_at REAL NOT NULL
+    )
+    """,
 ]
+
+
+def close_conn() -> None:
+    """Cierra todas las conexiones (de todos los hilos), p. ej. antes de sustituir app.db.
+
+    Cada hilo abre una nueva en su siguiente `get_conn()`.
+    """
+    global _initialized_for, _generation
+    with _init_lock:
+        for conn in _all_conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        _all_conns.clear()
+        _generation += 1
+        _initialized_for = None
 
 
 def now_iso() -> str:
@@ -137,7 +235,7 @@ def get_conn() -> sqlite3.Connection:
     global _initialized_for
     path = _db_path()
     conn = getattr(_local, "conn", None)
-    if conn is not None and getattr(_local, "path", None) == path:
+    if conn is not None and getattr(_local, "path", None) == path and getattr(_local, "gen", -1) == _generation:
         return conn
     config.USERDATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30, isolation_level=None, check_same_thread=False)
@@ -151,6 +249,9 @@ def get_conn() -> sqlite3.Connection:
             _initialized_for = path
     _local.conn = conn
     _local.path = path
+    _local.gen = _generation
+    with _init_lock:
+        _all_conns.append(conn)
     return conn
 
 

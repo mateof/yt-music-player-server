@@ -155,6 +155,7 @@ def test_notifications():
 class ServerSettingsBody(BaseModel):
     sponsorblock_downloads: Optional[bool] = None
     default_country: Optional[str] = Field(None, min_length=2, max_length=2)
+    write_m3u: Optional[bool] = None
 
 
 @router.get("/api/settings/server")

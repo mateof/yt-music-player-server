@@ -17,7 +17,7 @@ def app_env(tmp_path, monkeypatch):
         monkeypatch.setenv("STATIC_DIR", str(tmp_path / "static"))
         monkeypatch.setenv("API_TOKEN", token)
         for name in list(sys.modules):
-            if name in ("config", "security", "main") or name.startswith(("services", "routers")):
+            if name in ("config", "db", "security", "main") or name.startswith(("services", "routers")):
                 del sys.modules[name]
         main = importlib.import_module("main")
         from fastapi.testclient import TestClient

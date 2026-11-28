@@ -11,6 +11,7 @@ import hmac
 import secrets
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import config
@@ -18,6 +19,7 @@ import db
 
 DEFAULT_ID = "default"
 ADMIN_ID = "admin"
+SESSION_DAYS = 90
 
 
 @dataclass(frozen=True)
@@ -80,9 +82,64 @@ def resolve_token(token: str) -> User | None:
         if row:
             db.execute("UPDATE users SET last_seen=? WHERE id=?", (db.now_iso(), row["id"]))
             return _row_to_user(row)
+        session_user = _resolve_session(token)
+        if session_user:
+            return session_user
     if auth_mode() == "open":
         return DEFAULT_USER
     return None
+
+
+def user_by_id(user_id: str | None) -> User | None:
+    """Usuario por id (incluye los implícitos si están activos en el modo actual)."""
+    if not user_id:
+        return None
+    if user_id == ADMIN_ID:
+        return ADMIN_USER if config.API_TOKEN else None
+    if user_id == DEFAULT_ID:
+        return DEFAULT_USER if auth_mode() == "open" else None
+    row = db.query_one("SELECT * FROM users WHERE id=?", (user_id,))
+    return _row_to_user(row) if row else None
+
+
+# ---------- sesiones (login con passkey) ----------
+
+
+def _resolve_session(token: str) -> User | None:
+    row = db.query_one("SELECT user_id, expires_at FROM sessions WHERE token_hash=?", (_hash(token),))
+    if not row:
+        return None
+    try:
+        expired = datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc)
+    except ValueError:
+        expired = True
+    user = None if expired else user_by_id(row["user_id"])
+    if user is None:
+        db.execute("DELETE FROM sessions WHERE token_hash=?", (_hash(token),))
+        return None
+    db.execute("UPDATE sessions SET last_used=? WHERE token_hash=?", (db.now_iso(), _hash(token)))
+    if row["user_id"] not in (ADMIN_ID, DEFAULT_ID):
+        db.execute("UPDATE users SET last_seen=? WHERE id=?", (db.now_iso(), row["user_id"]))
+    return user
+
+
+def create_session(user: User, passkey_id: str | None = None) -> tuple[str, str]:
+    """Crea un token de sesión (se guarda hasheado). Devuelve (token, expires_at)."""
+    token = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    expires = (now + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")
+    db.execute(
+        "INSERT INTO sessions(token_hash, user_id, passkey_id, created_at, expires_at) VALUES(?,?,?,?,?)",
+        (_hash(token), user.id, passkey_id, now.isoformat(timespec="seconds"), expires),
+    )
+    db.execute("DELETE FROM sessions WHERE expires_at < ?", (now.isoformat(timespec="seconds"),))
+    return token, expires
+
+
+def revoke_session(token: str) -> bool:
+    if not token:
+        return False
+    return db.execute("DELETE FROM sessions WHERE token_hash=?", (_hash(token),)).rowcount > 0
 
 
 def get_user_by_name(name: str) -> tuple[User, str | None] | None:
@@ -146,6 +203,8 @@ def regenerate_token(user_id: str) -> str:
         raise KeyError(user_id)
     token = secrets.token_urlsafe(32)
     db.execute("UPDATE users SET token_hash=? WHERE id=?", (_hash(token), user_id))
+    # Regenerar el token es una medida de seguridad: cierra también las sesiones de passkey
+    db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
     return token
 
 
@@ -154,7 +213,7 @@ def delete_user(user_id: str) -> None:
         raise KeyError(user_id)
     with db.transaction() as conn:
         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
-        for table in ("positions", "history", "user_state", "auth_status"):
+        for table in ("positions", "history", "user_state", "auth_status", "passkeys", "sessions"):
             conn.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM settings WHERE scope=?", (user_id,))
     import shutil
