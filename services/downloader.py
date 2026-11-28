@@ -1,195 +1,185 @@
-import io
+"""Descarga y extracción de audio con yt-dlp."""
+
+import logging
 import os
 import re
+import shutil
 import tempfile
+import threading
+import time
+from pathlib import Path
+
 import yt_dlp
+from yt_dlp.postprocessor.metadataparser import MetadataParserPP
+
+from config import DATA_DIR, content_type_for
+
+logger = logging.getLogger(__name__)
+
+TMP_DIR = DATA_DIR / "_tmp"
+
+# m4a primero: compatible con Safari/iOS; si no existe, el mejor audio disponible.
+AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio/best"
+
+_BASE_OPTS = {
+    "quiet": True,
+    "no_warnings": True,
+    "noplaylist": True,
+    "retries": 3,
+    "fragment_retries": 3,
+    # Runtime JS para los retos de YouTube (yt-dlp-ejs). Se usa el primero disponible.
+    "js_runtimes": {"deno": {}, "node": {}},
+}
+
+# Caché en memoria de URL directas (caducan a las ~6 h; usamos 1 h).
+_STREAM_INFO_TTL = 3600
+_stream_info_cache: dict[str, tuple[float, dict]] = {}
+_stream_info_lock = threading.Lock()
+
+
+def _watch_url(video_id: str) -> str:
+    return f"https://music.youtube.com/watch?v={video_id}"
+
+
+def _tmp_dir() -> str:
+    TMP_DIR.mkdir(parents=True, exist_ok=True)
+    return tempfile.mkdtemp(dir=TMP_DIR)
+
+
+def ytdlp_version() -> str:
+    return yt_dlp.version.__version__
+
+
+def sanitize_filename(filename: str, max_len: int = 200) -> str:
+    """Nombre de archivo válido en Windows/Linux."""
+    filename = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename).strip(". ")
+    return filename[:max_len] or "audio"
 
 
 def get_audio_stream_url(video_id: str) -> dict:
-    """
-    Obtiene la URL directa del stream de audio.
-    Más eficiente para streaming ya que evita descargar todo en memoria.
-    """
-    url = f"https://www.youtube.com/watch?v={video_id}"
+    """URL directa del mejor audio (cacheada en memoria)."""
+    now = time.time()
+    with _stream_info_lock:
+        cached = _stream_info_cache.get(video_id)
+        if cached and now - cached[0] < _STREAM_INFO_TTL:
+            return cached[1]
 
-    ydl_opts = {
-        "format": "bestaudio/best",
-        "quiet": True,
-        "no_warnings": True,
-        "extractaudio": True,
-        # Usar cliente Android/iOS que tiene menos restricciones
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "web"],
-            }
-        },
+    with yt_dlp.YoutubeDL({**_BASE_OPTS, "format": AUDIO_FORMAT}) as ydl:
+        info = ydl.extract_info(_watch_url(video_id), download=False)
+
+    fmt = info
+    if info.get("requested_formats"):
+        fmt = info["requested_formats"][0]
+    url = fmt.get("url")
+    if not url:
+        raise RuntimeError("No se encontró ningún formato de audio")
+
+    ext = fmt.get("ext") or info.get("ext") or "webm"
+    result = {
+        "url": url,
+        "ext": ext,
+        "contentType": content_type_for(ext),
+        "httpHeaders": fmt.get("http_headers") or info.get("http_headers") or {},
+        "filesize": fmt.get("filesize") or fmt.get("filesize_approx"),
+        # YouTube no sirve la URL antes de este instante (epoch, s)
+        "availableAt": fmt.get("available_at") or info.get("available_at") or 0,
+        "duration": info.get("duration", 0),
+        "title": info.get("title", "Unknown"),
     }
-
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-
-        formats = info.get("formats", [])
-        audio_formats = [f for f in formats if f.get("acodec") != "none"]
-
-        # Preferir formatos solo audio
-        audio_only = [f for f in audio_formats if f.get("vcodec") == "none"]
-        if audio_only:
-            audio_formats = audio_only
-
-        if not audio_formats:
-            raise Exception("No audio format found")
-
-        # Ordenar por calidad
-        audio_formats.sort(key=lambda x: x.get("abr", 0) or 0, reverse=True)
-        best_audio = audio_formats[0]
-
-        ext = best_audio.get("ext", "webm")
-        content_type = "audio/webm"
-        if ext == "m4a":
-            content_type = "audio/mp4"
-        elif ext == "mp3":
-            content_type = "audio/mpeg"
-        elif ext == "opus":
-            content_type = "audio/opus"
-
-        return {
-            "url": best_audio.get("url"),
-            "contentType": content_type,
-            "duration": info.get("duration", 0),
-            "title": info.get("title", "Unknown"),
-        }
+    with _stream_info_lock:
+        _stream_info_cache[video_id] = (now, result)
+        # Evitar crecimiento indefinido
+        if len(_stream_info_cache) > 500:
+            for key, (ts, _) in list(_stream_info_cache.items()):
+                if now - ts >= _STREAM_INFO_TTL:
+                    _stream_info_cache.pop(key, None)
+    return result
 
 
-def sanitize_filename(filename: str) -> str:
-    """Limpia el nombre de archivo de caracteres no válidos."""
-    filename = re.sub(r'[<>:"/\\|?*]', '_', filename)
-    if len(filename) > 200:
-        filename = filename[:200]
-    return filename
+def invalidate_stream_url(video_id: str) -> None:
+    with _stream_info_lock:
+        _stream_info_cache.pop(video_id, None)
 
 
-def download_audio_file(video_id: str) -> tuple[bytes, str, str]:
-    """
-    Descarga el audio usando yt-dlp directamente y lo retorna como bytes.
-    Retorna: (audio_bytes, filename, content_type)
-    """
-    url = f"https://www.youtube.com/watch?v={video_id}"
-
-    # Crear directorio temporal
-    temp_dir = tempfile.mkdtemp()
-    output_template = os.path.join(temp_dir, "%(id)s.%(ext)s")
-
-    # Opciones base
-    ydl_opts = {
-        "format": "bestaudio/best",
-        "quiet": True,
-        "no_warnings": True,
-        "outtmpl": output_template,
-        # Usar cliente Android/iOS que tiene menos restricciones
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "web"],
-            }
-        },
-        # Headers adicionales para evitar bloqueos
-        "http_headers": {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        },
-    }
-
+def download_audio_to(video_id: str, dest_dir: Path) -> Path:
+    """Descarga el audio original (sin recodificar) en `dest_dir/<video_id>.<ext>`."""
+    temp_dir = _tmp_dir()
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            title = info.get("title", video_id)
-            ext = info.get("ext", "webm")
+        opts = {
+            **_BASE_OPTS,
+            "format": AUDIO_FORMAT,
+            "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.extract_info(_watch_url(video_id), download=True)
 
-        # Buscar el archivo descargado
-        audio_file = None
-        for f in os.listdir(temp_dir):
-            if f.startswith(video_id):
-                audio_file = os.path.join(temp_dir, f)
-                ext = f.split('.')[-1]
-                break
+        downloaded = next((f for f in os.listdir(temp_dir) if f.startswith(video_id)), None)
+        if not downloaded:
+            raise RuntimeError("No se pudo descargar el audio")
 
-        if not audio_file or not os.path.exists(audio_file):
-            raise Exception("No se pudo descargar el audio")
-
-        # Determinar content-type
-        content_type = "audio/webm"
-        if ext == "m4a":
-            content_type = "audio/mp4"
-        elif ext == "mp3":
-            content_type = "audio/mpeg"
-        elif ext == "opus":
-            content_type = "audio/opus"
-        elif ext == "webm":
-            content_type = "audio/webm"
-
-        filename = f"{sanitize_filename(title)}.{ext}"
-
-        # Leer el archivo
-        with open(audio_file, "rb") as f:
-            audio_data = f.read()
-
-        return audio_data, filename, content_type
-
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / downloaded
+        shutil.move(os.path.join(temp_dir, downloaded), dest)
+        return dest
     finally:
-        # Limpiar archivos temporales
-        import shutil
-        try:
-            shutil.rmtree(temp_dir)
-        except Exception:
-            pass
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def download_as_mp3(video_id: str) -> tuple[str, str]:
-    """
-    Descarga el audio y lo convierte a MP3 con máxima calidad (320kbps).
-    Retorna: (temp_file_path, filename)
-    Requiere ffmpeg instalado en el sistema.
-    """
-    url = f"https://www.youtube.com/watch?v={video_id}"
+    """Descarga y convierte a MP3 320 kbps con etiquetas ID3 y carátula.
 
-    # Crear directorio temporal
-    temp_dir = tempfile.mkdtemp()
-    output_template = os.path.join(temp_dir, "%(title)s.%(ext)s")
-
-    ydl_opts = {
+    Devuelve (ruta_temporal, nombre_sugerido). El llamador debe borrar el
+    directorio padre de la ruta cuando termine.
+    """
+    temp_dir = _tmp_dir()
+    opts = {
+        **_BASE_OPTS,
         "format": "bestaudio/best",
-        "quiet": True,
-        "no_warnings": True,
-        "outtmpl": output_template,
-        # Usar cliente Android/iOS que tiene menos restricciones
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "web"],
-            }
+        "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
+        "writethumbnail": True,
+        "postprocessors": [
+            # Año de publicación real (no el de subida del vídeo) y sin la descripción larga
+            {
+                "key": "MetadataParser",
+                "when": "pre_process",
+                "actions": [
+                    (MetadataParserPP.interpretter, "%(release_year|)s", "%(meta_date)s"),
+                    (MetadataParserPP.interpretter, "", "(?P<meta_description>)"),
+                    (MetadataParserPP.interpretter, "", "(?P<meta_synopsis>)"),
+                ],
+            },
+            {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"},
+            {"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"},
+            {"key": "FFmpegMetadata", "add_metadata": True},
+            {"key": "EmbedThumbnail", "already_have_thumbnail": False},
+        ],
+        # Carátula cuadrada en lugar de la miniatura 16:9 del vídeo
+        "postprocessor_args": {
+            "thumbnailsconvertor+ffmpeg_o": ["-vf", r"crop=min(iw\,ih):min(iw\,ih)"],
         },
-        "postprocessors": [{
-            "key": "FFmpegExtractAudio",
-            "preferredcodec": "mp3",
-            "preferredquality": "320",  # Máxima calidad
-        }],
     }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(_watch_url(video_id), download=True)
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        title = info.get("title", video_id)
+    mp3 = next((f for f in os.listdir(temp_dir) if f.endswith(".mp3")), None)
+    if not mp3:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise RuntimeError("No se pudo convertir a MP3. Comprueba que ffmpeg está instalado.")
 
-    # Buscar el archivo MP3 generado
-    filename = f"{sanitize_filename(title)}.mp3"
-    mp3_path = os.path.join(temp_dir, filename)
+    title = info.get("title") or video_id
+    artist = info.get("artist") or info.get("creator") or ""
+    if isinstance(artist, list):
+        artist = ", ".join(artist)
+    filename = sanitize_filename(f"{artist} - {title}" if artist else title) + ".mp3"
+    return os.path.join(temp_dir, mp3), filename
 
-    # yt-dlp puede haber usado un nombre ligeramente diferente
-    if not os.path.exists(mp3_path):
-        # Buscar cualquier archivo .mp3 en el directorio temporal
-        for f in os.listdir(temp_dir):
-            if f.endswith(".mp3"):
-                mp3_path = os.path.join(temp_dir, f)
-                filename = f
-                break
 
-    if not os.path.exists(mp3_path):
-        raise Exception("Failed to convert to MP3. Make sure ffmpeg is installed.")
-
-    return mp3_path, filename
+def cleanup_temp(path: str) -> None:
+    """Borra el directorio temporal que contiene `path`."""
+    temp_dir = os.path.dirname(path)
+    if Path(temp_dir).resolve().parent == TMP_DIR.resolve():
+        shutil.rmtree(temp_dir, ignore_errors=True)

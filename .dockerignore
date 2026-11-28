@@ -50,3 +50,11 @@ docker-compose.yml
 # Documentation
 *.md
 LICENSE
+
+# Tests y herramientas
+tests/
+ruff.toml
+requirements-dev.txt
+.pytest_cache/
+.ruff_cache/
+static/

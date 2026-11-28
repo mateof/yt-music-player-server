@@ -1,59 +1,53 @@
 # Deployment
 
-Deploy YouTube Music API using Docker.
+Deploy YouTube Music API using Docker and the image published in GitHub Container Registry.
 
 ## Quick Start
 
-1. Copy this folder to your server
-2. Create `userdata/browser.json` with your YouTube Music credentials:
+1. Copy this folder to your server.
+2. (Recommended) create a `.env` file next to `docker-compose.yml`:
    ```bash
-   mkdir -p userdata
-   cp ../userdata/browser.json.example userdata/browser.json
-   # Edit userdata/browser.json with your credentials
+   echo "API_TOKEN=$(openssl rand -hex 24)" > .env
    ```
+   Enter the same token in the frontend: *Settings → Access token*.
 3. Start the service:
    ```bash
    docker compose up -d
    ```
+4. Log in to YouTube Music from the frontend (user icon) by pasting your `music.youtube.com` cookies.
+   They are stored in `userdata/browser.json`.
 
 ## Configuration
 
-### userdata/browser.json
-
-Required for accessing your YouTube Music library (playlists, liked songs, etc.).
-
-To get your credentials:
-1. Open YouTube Music in your browser
-2. Open DevTools (F12) > Network tab
-3. Find a request to `music.youtube.com`
-4. Copy the `Cookie` and `Authorization` headers
-5. Paste them in `userdata/browser.json`
+| Variable | Description |
+|----------|-------------|
+| `API_TOKEN` | Protects the API. Without it anyone who reaches the port can use your YouTube Music session. |
+| `PUID` / `PGID` | Owner of `data/` and `userdata/` (default `1000`). On Synology use the UID/GID of your user (`id` over SSH). |
+| `LOG_LEVEL` | `INFO` by default. |
 
 ### Volumes
 
-- `./data` - Downloaded music files
-- `./userdata` - Authentication credentials and user config
+- `./data` - Downloaded music files and streaming cache (`_cache/`)
+- `./userdata` - Authentication credentials
+
+The container starts as root only to fix the ownership of these folders, then runs the app as `PUID:PGID`.
+
+### HTTPS
+
+If you use the frontend hosted on GitHub Pages (HTTPS), the backend must also be reachable over HTTPS,
+otherwise the browser blocks the requests (mixed content). Use a reverse proxy with TLS.
 
 ## Commands
 
 ```bash
-# Start
-docker compose up -d
-
-# View logs
-docker compose logs -f
-
-# Stop
-docker compose down
-
-# Update to latest version
-docker compose pull && docker compose up -d
-
-# Use specific version
-# Edit docker-compose.yml and change :latest to :1.0.0
+docker compose up -d                         # start
+docker compose logs -f                       # logs
+docker compose down                          # stop
+docker compose pull && docker compose up -d  # update
 ```
+
+To pin a version, change `:latest` to `:1.1.0` (or `:1.1` to follow patch releases).
 
 ## Ports
 
-- `8000` - API server (http://localhost:8000)
-- API docs available at http://localhost:8000/docs
+- `8000` - API server (`http://localhost:8000`), docs at `/docs`

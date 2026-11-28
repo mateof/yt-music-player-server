@@ -1,602 +1,482 @@
+"""Acceso a YouTube Music mediante ytmusicapi y formateo de respuestas."""
+
+import logging
+from datetime import date
+
 from ytmusicapi import YTMusic
-from services.auth import get_authenticated_ytmusic, is_authenticated
+
+from services.auth import get_authenticated_ytmusic
+
+logger = logging.getLogger(__name__)
 
 # Instancia sin autenticar (siempre disponible)
 _ytmusic_public = YTMusic()
+ytmusic = _ytmusic_public  # compatibilidad
 
 
-def _get_ytmusic(require_auth: bool = False) -> YTMusic | None:
-    """
-    Obtener instancia de YTMusic.
-
-    Args:
-        require_auth: Si True, retorna None si no hay autenticación
-
-    Returns:
-        Instancia de YTMusic autenticada si está disponible, o pública si no
-    """
-    if require_auth:
-        return get_authenticated_ytmusic()
-
-    # Preferir instancia autenticada si existe
-    auth_ytmusic = get_authenticated_ytmusic()
-    return auth_ytmusic if auth_ytmusic else _ytmusic_public
+class AuthRequiredError(ValueError):
+    """La operación requiere credenciales de YouTube Music."""
 
 
-# Para compatibilidad, mantener referencia pública
-ytmusic = _ytmusic_public
+def _get_ytmusic(require_auth: bool = False) -> YTMusic:
+    auth = get_authenticated_ytmusic()
+    if require_auth and auth is None:
+        raise AuthRequiredError("Se requiere autenticación de YouTube Music")
+    return auth or _ytmusic_public
+
+
+def _thumb(item: dict) -> str | None:
+    thumbnails = item.get("thumbnails") or []
+    return thumbnails[-1].get("url") if thumbnails else None
+
+
+def _artists(item: dict) -> list[dict]:
+    result = []
+    for a in item.get("artists") or []:
+        if isinstance(a, dict) and a.get("name"):
+            result.append({"name": a["name"], "id": a.get("id")})
+    return result
+
+
+def _album(item: dict) -> dict | None:
+    album = item.get("album")
+    if isinstance(album, dict) and album.get("name"):
+        return {"name": album["name"], "id": album.get("id")}
+    return None
+
+
+def _format_song(song: dict, fallback_artist: str = "Unknown Artist") -> dict:
+    artists = _artists(song)
+    album = _album(song)
+    data = {
+        "videoId": song.get("videoId"),
+        "title": song.get("title", "Unknown Title"),
+        "artist": ", ".join(a["name"] for a in artists) if artists else fallback_artist,
+        "artists": artists,
+        "artistId": next((a["id"] for a in artists if a.get("id")), None),
+        "album": album,
+        "albumId": album.get("id") if album else None,
+        "thumbnail": _thumb(song),
+        "duration": song.get("duration"),
+        "durationSeconds": song.get("duration_seconds") or 0,
+        "type": "song",
+    }
+    if song.get("setVideoId"):
+        data["setVideoId"] = song["setVideoId"]
+    if song.get("likeStatus"):
+        data["likeStatus"] = song["likeStatus"]
+    return data
+
+
+# Compatibilidad con el nombre anterior
+_format_library_song = _format_song
 
 
 def search_songs(query: str, limit: int = 20) -> list[dict]:
-    """Buscar canciones por término."""
-    yt = _get_ytmusic()
-    results = yt.search(query, filter="songs", limit=limit)
-    return [_format_song(song) for song in results]
+    results = _get_ytmusic().search(query, filter="songs", limit=limit)
+    return [_format_song(s) for s in results if s.get("videoId")]
 
 
 def search_by_genre(genre: str, limit: int = 20) -> list[dict]:
-    """Buscar canciones por género."""
-    yt = _get_ytmusic()
-    results = yt.search(f"{genre} music", filter="songs", limit=limit)
-    return [_format_song(song) for song in results]
+    return search_songs(f"{genre} music", limit=limit)
 
 
 def search_podcasts(query: str, limit: int = 20) -> list[dict]:
-    """Buscar podcasts por término."""
-    yt = _get_ytmusic()
-    results = yt.search(query, filter="podcasts", limit=limit)
-    return [_format_podcast(podcast) for podcast in results]
+    results = _get_ytmusic().search(query, filter="podcasts", limit=limit)
+    return [_format_podcast(p) for p in results]
 
 
 def search_episodes(query: str, limit: int = 20) -> list[dict]:
-    """Buscar episodios de podcast por término."""
-    yt = _get_ytmusic()
-    results = yt.search(query, filter="episodes", limit=limit)
-    return [_format_episode(episode) for episode in results]
-
-
-def get_podcast_details(podcast_id: str) -> dict:
-    """Obtener detalles de un podcast y sus episodios."""
-    yt = _get_ytmusic()
-
-    # If the ID starts with UC, it's a channel ID - try to get channel info instead
-    if podcast_id.startswith("UC"):
-        try:
-            return _get_channel_as_podcast(yt, podcast_id)
-        except Exception:
-            pass  # Fall through to try get_podcast
-
-    try:
-        podcast = yt.get_podcast(podcast_id)
-    except Exception as e:
-        # If get_podcast fails and it looks like a channel ID, try channel approach
-        if "UC" in podcast_id:
-            return _get_channel_as_podcast(yt, podcast_id)
-        raise e
-
-    # Información del podcast
-    author = podcast.get("author", {})
-    author_name = author.get("name", "Unknown") if isinstance(author, dict) else str(author) if author else "Unknown"
-
-    thumbnails = podcast.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
-    # Episodios (ya vienen ordenados por fecha descendente desde la API)
-    episodes = []
-    for ep in podcast.get("episodes", []):
-        episodes.append(_format_podcast_episode(ep, podcast.get("title", "Unknown Podcast")))
-
-    return {
-        "podcastId": podcast_id,
-        "title": podcast.get("title", "Unknown Podcast"),
-        "author": author_name,
-        "description": podcast.get("description", ""),
-        "thumbnail": thumbnail,
-        "episodes": episodes,
-        "type": "podcast",
-    }
-
-
-def _get_channel_as_podcast(yt, channel_id: str) -> dict:
-    """Get channel info formatted as podcast response."""
-    channel = yt.get_channel(channel_id)
-
-    thumbnails = channel.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
-    # Get episodes from channel
-    episodes_data = channel.get("episodes", {})
-    episodes = []
-    for ep in episodes_data.get("results", []):
-        episodes.append(_format_channel_episode(ep, channel.get("title", "Unknown")))
-
-    return {
-        "podcastId": channel_id,
-        "title": channel.get("title", "Unknown Channel"),
-        "author": channel.get("title", "Unknown"),
-        "description": channel.get("description", ""),
-        "thumbnail": thumbnail,
-        "episodes": episodes,
-        "type": "channel",
-    }
+    results = _get_ytmusic().search(query, filter="episodes", limit=limit)
+    return [_format_episode(e) for e in results]
 
 
 def get_home() -> list[dict]:
-    """Obtener contenido de la página principal (recomendaciones)."""
     try:
-        yt = _get_ytmusic()
-        home = yt.get_home(limit=3)
+        home = _get_ytmusic().get_home(limit=3)
         songs = []
         for section in home:
-            if "contents" in section:
-                for item in section["contents"]:
-                    if item.get("videoId"):
-                        songs.append(_format_song(item))
-        return songs[:20]
-    except Exception:
-        return search_songs("top hits 2024", limit=20)
+            for item in section.get("contents") or []:
+                if isinstance(item, dict) and item.get("videoId"):
+                    songs.append(_format_song(item))
+        if songs:
+            return songs[:20]
+    except Exception as e:
+        logger.warning("get_home falló: %s", e)
+    return search_songs(f"top hits {date.today().year}", limit=20)
 
 
 def get_song_info(video_id: str) -> dict | None:
-    """Obtener información de una canción específica."""
     try:
-        yt = _get_ytmusic()
-        song = yt.get_song(video_id)
+        song = _get_ytmusic().get_song(video_id)
+        details = song.get("videoDetails", {})
         return {
             "videoId": video_id,
-            "title": song.get("videoDetails", {}).get("title", "Unknown"),
-            "artist": song.get("videoDetails", {}).get("author", "Unknown"),
-            "duration": song.get("videoDetails", {}).get("lengthSeconds", 0),
+            "title": details.get("title", "Unknown"),
+            "artist": details.get("author", "Unknown"),
+            "duration": int(details.get("lengthSeconds", 0) or 0),
         }
     except Exception:
         return None
 
 
-# ============ Funciones de biblioteca (requieren autenticación) ============
+# ============ Navegación: artista, álbum, radio, letras ============
+
+
+def get_artist(channel_id: str) -> dict:
+    artist = _get_ytmusic().get_artist(channel_id)
+    name = artist.get("name", "Unknown Artist")
+
+    def releases(key: str) -> list[dict]:
+        section = artist.get(key) or {}
+        return [
+            {
+                "albumId": r.get("browseId"),
+                "title": r.get("title"),
+                "year": r.get("year"),
+                "thumbnail": _thumb(r),
+                "type": r.get("type") or key[:-1],
+            }
+            for r in section.get("results") or []
+            if r.get("browseId")
+        ]
+
+    songs_section = artist.get("songs") or {}
+    return {
+        "artistId": channel_id,
+        "name": name,
+        "description": artist.get("description") or "",
+        "thumbnail": _thumb(artist),
+        "songsPlaylistId": songs_section.get("browseId"),
+        "songs": [_format_song(s, name) for s in songs_section.get("results") or [] if s.get("videoId")],
+        "albums": releases("albums"),
+        "singles": releases("singles"),
+    }
+
+
+def get_album(browse_id: str) -> dict:
+    album = _get_ytmusic().get_album(browse_id)
+    artists = _artists(album)
+    artist_name = ", ".join(a["name"] for a in artists) if artists else "Unknown Artist"
+    thumbnail = _thumb(album)
+    tracks = []
+    for t in album.get("tracks") or []:
+        if not t.get("videoId"):
+            continue
+        song = _format_song(t, artist_name)
+        song["thumbnail"] = song["thumbnail"] or thumbnail
+        song["album"] = song["album"] or {"name": album.get("title"), "id": browse_id}
+        song["albumId"] = song["albumId"] or browse_id
+        tracks.append(song)
+    return {
+        "albumId": browse_id,
+        "title": album.get("title", "Unknown Album"),
+        "artist": artist_name,
+        "artists": artists,
+        "year": album.get("year"),
+        "thumbnail": thumbnail,
+        "description": album.get("description") or "",
+        "trackCount": album.get("trackCount") or len(tracks),
+        "tracks": tracks,
+    }
+
+
+def get_radio(video_id: str, limit: int = 50) -> list[dict]:
+    watch = _get_ytmusic().get_watch_playlist(videoId=video_id, limit=limit, radio=True)
+    return [_format_song(t) for t in watch.get("tracks") or [] if t.get("videoId")][:limit]
+
+
+def get_lyrics(video_id: str) -> dict | None:
+    yt = _get_ytmusic()
+    watch = yt.get_watch_playlist(videoId=video_id, limit=1)
+    browse_id = watch.get("lyrics")
+    if not browse_id:
+        return None
+
+    plain = None
+    try:
+        timed = yt.get_lyrics(browse_id, timestamps=True)
+        if timed and timed.get("hasTimestamps") and isinstance(timed.get("lyrics"), list):
+            synced = [
+                {"text": line.text, "start_ms": line.start_time, "end_ms": line.end_time}
+                for line in timed["lyrics"]
+            ]
+            lyrics = "\n".join(line["text"] for line in synced)
+            return {"lyrics": lyrics, "source": timed.get("source"), "synced": synced}
+        plain = timed
+    except Exception as e:
+        logger.debug("Letras sincronizadas no disponibles: %s", e)
+
+    if plain is None:
+        plain = yt.get_lyrics(browse_id)
+    if not plain or not plain.get("lyrics"):
+        return None
+    lyrics = plain["lyrics"]
+    if not isinstance(lyrics, str):
+        lyrics = "\n".join(getattr(line, "text", str(line)) for line in lyrics)
+    return {"lyrics": lyrics, "source": plain.get("source"), "synced": None}
+
+
+# ============ Biblioteca (requiere autenticación) ============
 
 
 def get_library_playlists(limit: int = 500) -> list[dict]:
-    """
-    Obtener las playlists del usuario.
-    Requiere autenticación.
-    """
-    yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        raise ValueError("Se requiere autenticación para acceder a la biblioteca")
-
-    playlists = yt.get_library_playlists(limit=limit)
+    playlists = _get_ytmusic(require_auth=True).get_library_playlists(limit=limit)
     return [_format_playlist(p) for p in playlists]
 
 
 def get_liked_songs(limit: int = 5000) -> dict:
-    """
-    Obtener las canciones que le gustan al usuario.
-    Requiere autenticación.
-    """
-    yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        raise ValueError("Se requiere autenticación para acceder a la biblioteca")
-
-    liked = yt.get_liked_songs(limit=limit)
-    tracks = liked.get("tracks", [])
+    liked = _get_ytmusic(require_auth=True).get_liked_songs(limit=limit)
+    tracks = [t for t in liked.get("tracks") or [] if t.get("videoId")]
     return {
+        "playlistId": "LM",
         "title": "Canciones que me gustan",
-        "trackCount": liked.get("trackCount", len(tracks)),
-        "tracks": [_format_library_song(t) for t in tracks]
+        "trackCount": liked.get("trackCount") or len(tracks),
+        "tracks": [_format_song(t) for t in tracks],
     }
 
 
 def get_playlist(playlist_id: str, limit: int = 5000) -> dict:
-    """
-    Obtener detalles de una playlist específica.
-    Requiere autenticación para playlists privadas.
-    """
-    yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        # Intentar con instancia pública (para playlists públicas)
-        yt = _ytmusic_public
-
-    playlist = yt.get_playlist(playlist_id, limit=limit)
-    tracks = playlist.get("tracks", [])
-
-    thumbnails = playlist.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
+    if playlist_id == "LM":
+        return get_liked_songs(limit=limit)
+    playlist = _get_ytmusic().get_playlist(playlist_id, limit=limit)
+    tracks = [t for t in playlist.get("tracks") or [] if t.get("videoId")]
     return {
         "playlistId": playlist_id,
         "title": playlist.get("title", "Unknown Playlist"),
-        "description": playlist.get("description", ""),
-        "trackCount": playlist.get("trackCount", len(tracks)),
-        "thumbnail": thumbnail,
-        "tracks": [_format_library_song(t) for t in tracks if t.get("videoId")]
+        "description": playlist.get("description") or "",
+        "trackCount": playlist.get("trackCount") or len(tracks),
+        "thumbnail": _thumb(playlist),
+        "tracks": [_format_song(t) for t in tracks],
     }
 
 
 def create_playlist(title: str, description: str = "", privacy: str = "PRIVATE") -> dict:
-    """
-    Crear una nueva playlist.
-    Requiere autenticación.
-
-    Args:
-        title: Nombre de la playlist
-        description: Descripción opcional
-        privacy: PRIVATE, PUBLIC o UNLISTED
-
-    Returns:
-        dict con playlistId y status
-    """
-    yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        raise ValueError("Se requiere autenticación para crear playlists")
-
-    playlist_id = yt.create_playlist(title, description, privacy_status=privacy)
-    return {
-        "playlistId": playlist_id,
-        "title": title,
-        "description": description,
-        "privacy": privacy,
-    }
+    result = _get_ytmusic(require_auth=True).create_playlist(title, description, privacy_status=privacy)
+    if not isinstance(result, str):
+        raise RuntimeError("YouTube Music no devolvió un playlistId")
+    return {"playlistId": result, "title": title, "description": description, "privacy": privacy}
 
 
 def add_song_to_playlist(playlist_id: str, video_id: str) -> dict:
-    """
-    Añadir una canción a una playlist existente.
-    Requiere autenticación.
-
-    Args:
-        playlist_id: ID de la playlist
-        video_id: ID del video/canción a añadir
-
-    Returns:
-        dict con status
-    """
-    yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        raise ValueError("Se requiere autenticación para modificar playlists")
-
-    result = yt.add_playlist_items(playlist_id, [video_id])
-
-    if result.get("status") == "STATUS_SUCCEEDED" or result.get("playlistEditResults"):
+    result = _get_ytmusic(require_auth=True).add_playlist_items(playlist_id, [video_id])
+    if isinstance(result, dict) and (
+        result.get("status") == "STATUS_SUCCEEDED" or result.get("playlistEditResults")
+    ):
         return {"success": True, "message": "Canción añadida correctamente"}
-    else:
-        return {"success": False, "message": "Error al añadir la canción"}
+    return {"success": False, "message": "Error al añadir la canción"}
 
 
-def remove_song_from_playlist(playlist_id: str, video_id: str, set_video_id: str = None) -> dict:
-    """
-    Eliminar una canción de una playlist.
-    Requiere autenticación.
-
-    Args:
-        playlist_id: ID de la playlist
-        video_id: ID del video/canción a eliminar
-        set_video_id: setVideoId requerido por la API (opcional)
-
-    Returns:
-        dict con status
-    """
+def remove_song_from_playlist(playlist_id: str, video_id: str, set_video_id: str | None = None) -> dict:
     yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        raise ValueError("Se requiere autenticación para modificar playlists")
-
-    # Si no tenemos setVideoId, necesitamos obtenerlo de la playlist
-    if set_video_id is None:
-        playlist = yt.get_playlist(playlist_id)
-        for track in playlist.get("tracks", []):
-            if track.get("videoId") == video_id:
-                set_video_id = track.get("setVideoId")
-                break
-
-    if set_video_id is None:
+    if not set_video_id:
+        playlist = yt.get_playlist(playlist_id, limit=None)
+        set_video_id = next(
+            (t.get("setVideoId") for t in playlist.get("tracks") or [] if t.get("videoId") == video_id),
+            None,
+        )
+    if not set_video_id:
         return {"success": False, "message": "Canción no encontrada en la playlist"}
 
     result = yt.remove_playlist_items(playlist_id, [{"videoId": video_id, "setVideoId": set_video_id}])
-
-    if result == "STATUS_SUCCEEDED":
-        return {"success": True, "message": "Canción eliminada correctamente"}
-    else:
-        return {"success": False, "message": "Error al eliminar la canción"}
+    status = result.get("status") if isinstance(result, dict) else result
+    if status == "STATUS_SUCCEEDED":
+        return {"success": True, "message": "Canción eliminada de la playlist"}
+    return {"success": False, "message": "Error al eliminar la canción"}
 
 
 def delete_playlist(playlist_id: str) -> dict:
-    """
-    Eliminar una playlist.
-    Requiere autenticación.
-
-    Args:
-        playlist_id: ID de la playlist a eliminar
-
-    Returns:
-        dict con status
-    """
-    yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        raise ValueError("Se requiere autenticación para eliminar playlists")
-
-    result = yt.delete_playlist(playlist_id)
-
-    if result == "STATUS_SUCCEEDED" or result:
+    result = _get_ytmusic(require_auth=True).delete_playlist(playlist_id)
+    status = result.get("status") if isinstance(result, dict) else result
+    if status == "STATUS_SUCCEEDED" or (isinstance(result, dict) and "status" not in result and result):
         return {"success": True, "message": "Playlist eliminada correctamente"}
-    else:
-        return {"success": False, "message": "Error al eliminar la playlist"}
+    return {"success": False, "message": "Error al eliminar la playlist"}
 
 
-# ============ Funciones de Podcasts y Canales ============
+def rate_song(video_id: str, rating: str) -> dict:
+    from ytmusicapi.models.content.enums import LikeStatus
+
+    _get_ytmusic(require_auth=True).rate_song(video_id, LikeStatus(rating))
+    return {"success": True, "rating": rating}
+
+
+# ============ Podcasts y canales ============
+
+
+def get_podcast_details(podcast_id: str) -> dict:
+    yt = _get_ytmusic()
+    if podcast_id.startswith("UC"):
+        try:
+            return _get_channel_as_podcast(yt, podcast_id)
+        except Exception as e:
+            logger.debug("No es un canal (%s), probando como podcast", e)
+
+    try:
+        podcast = yt.get_podcast(podcast_id)
+    except Exception:
+        if "UC" in podcast_id:
+            return _get_channel_as_podcast(yt, podcast_id)
+        raise
+
+    author = podcast.get("author", {})
+    author_name = author.get("name", "Unknown") if isinstance(author, dict) else str(author or "Unknown")
+    title = podcast.get("title", "Unknown Podcast")
+    return {
+        "podcastId": podcast_id,
+        "title": title,
+        "author": author_name,
+        "description": podcast.get("description", ""),
+        "thumbnail": _thumb(podcast),
+        "episodes": [_format_podcast_episode(ep, title) for ep in podcast.get("episodes", [])],
+        "type": "podcast",
+    }
+
+
+def _get_channel_as_podcast(yt: YTMusic, channel_id: str) -> dict:
+    channel = yt.get_channel(channel_id)
+    title = channel.get("title", "Unknown Channel")
+    return {
+        "podcastId": channel_id,
+        "title": title,
+        "author": title,
+        "description": channel.get("description", ""),
+        "thumbnail": _thumb(channel),
+        "episodes": [
+            _format_channel_episode(ep, title)
+            for ep in (channel.get("episodes") or {}).get("results", [])
+        ],
+        "type": "channel",
+    }
 
 
 def get_library_podcasts_list(limit: int = 100) -> list[dict]:
-    """
-    Obtener los podcasts suscritos del usuario.
-    Requiere autenticación.
-    """
-    yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        raise ValueError("Se requiere autenticación para acceder a los podcasts")
+    podcasts = _get_ytmusic(require_auth=True).get_library_podcasts(limit=limit)
 
-    podcasts = yt.get_library_podcasts(limit=limit)
-
-    # Filter out items without valid channel.id (like "New Episodes", "Episodes for Later")
-    def has_valid_id(p):
+    def has_valid_id(p: dict) -> bool:
         channel = p.get("channel")
-        if not channel or not isinstance(channel, dict):
-            return False
-        return channel.get("id") is not None
+        return isinstance(channel, dict) and channel.get("id") is not None
 
     return [_format_library_podcast(p) for p in podcasts if has_valid_id(p)]
 
 
 def get_library_channels_list(limit: int = 100) -> list[dict]:
-    """
-    Obtener los canales suscritos del usuario.
-    Requiere autenticación.
-    """
-    yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        raise ValueError("Se requiere autenticación para acceder a los canales")
-
-    channels = yt.get_library_channels(limit=limit)
+    channels = _get_ytmusic(require_auth=True).get_library_channels(limit=limit)
     return [_format_library_channel(c) for c in channels]
 
 
 def get_channel_info(channel_id: str) -> dict:
-    """
-    Obtener información de un canal.
-    """
-    yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        yt = _ytmusic_public
-
-    channel = yt.get_channel(channel_id)
-
-    thumbnails = channel.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
+    channel = _get_ytmusic().get_channel(channel_id)
     return {
         "channelId": channel_id,
         "title": channel.get("title", "Unknown Channel"),
         "description": channel.get("description", ""),
-        "thumbnail": thumbnail,
+        "thumbnail": _thumb(channel),
         "episodeCount": channel.get("episodeCount", 0),
     }
 
 
-def get_channel_episodes_paginated(channel_id: str, continuation: str = None) -> dict:
-    """
-    Obtener episodios de un canal con paginación.
-
-    Args:
-        channel_id: ID del canal
-        continuation: Token de continuación para la siguiente página
-
-    Returns:
-        dict con episodes y continuation token
-    """
-    yt = _get_ytmusic(require_auth=True)
-    if yt is None:
-        yt = _ytmusic_public
-
+def get_channel_episodes_paginated(channel_id: str, continuation: str | None = None) -> dict:
+    yt = _get_ytmusic()
     if continuation:
-        # Usar get_channel_episodes con continuation
         result = yt.get_channel_episodes(channel_id, params=continuation)
-    else:
-        # Primera carga - obtener info del canal primero
-        channel = yt.get_channel(channel_id)
-        episodes_data = channel.get("episodes", {})
+        # ytmusicapi puede devolver lista o dict según versión
+        items = result if isinstance(result, list) else result.get("results", [])
+        next_params = None if isinstance(result, list) else result.get("params")
+        episodes = [_format_channel_episode(ep, "") for ep in items]
+        return {"episodes": episodes, "continuation": next_params, "hasMore": next_params is not None}
 
-        # Formatear episodios
-        episodes = []
-        for ep in episodes_data.get("results", []):
-            episodes.append(_format_channel_episode(ep, channel.get("title", "Unknown")))
-
-        return {
-            "episodes": episodes,
-            "continuation": episodes_data.get("params"),
-            "hasMore": episodes_data.get("params") is not None,
-        }
-
-    # Procesar resultado de continuation
-    episodes = []
-    for ep in result.get("results", []):
-        episodes.append(_format_channel_episode(ep, ""))
-
+    channel = yt.get_channel(channel_id)
+    episodes_data = channel.get("episodes") or {}
+    title = channel.get("title", "Unknown")
+    params = episodes_data.get("params")
     return {
-        "episodes": episodes,
-        "continuation": result.get("params"),
-        "hasMore": result.get("params") is not None,
+        "episodes": [_format_channel_episode(ep, title) for ep in episodes_data.get("results", [])],
+        "continuation": params,
+        "hasMore": params is not None,
     }
 
 
-def _format_library_podcast(podcast: dict) -> dict:
-    """Formatear podcast de biblioteca."""
-    channel = podcast.get("channel", {})
-    thumbnails = podcast.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
+# ============ Formateadores ============
 
+
+def _format_library_podcast(podcast: dict) -> dict:
+    channel = podcast.get("channel") or {}
     return {
-        "podcastId": channel.get("id") if isinstance(channel, dict) else None,
+        "podcastId": channel.get("id"),
         "title": podcast.get("title", "Unknown Podcast"),
-        "author": channel.get("name", "Unknown") if isinstance(channel, dict) else "Unknown",
-        "thumbnail": thumbnail,
+        "author": channel.get("name", "Unknown"),
+        "thumbnail": _thumb(podcast),
         "type": "podcast",
     }
 
 
 def _format_library_channel(channel: dict) -> dict:
-    """Formatear canal de biblioteca."""
-    thumbnails = channel.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
-    # The channel name comes in 'artist' field from ytmusicapi
-    title = (
-        channel.get("artist")
-        or channel.get("title")
-        or channel.get("name")
-        or "Unknown Channel"
-    )
-
     return {
         "channelId": channel.get("browseId"),
-        "title": title,
-        "thumbnail": thumbnail,
+        "title": channel.get("artist") or channel.get("title") or channel.get("name") or "Unknown Channel",
+        "thumbnail": _thumb(channel),
         "type": "channel",
     }
 
 
 def _format_channel_episode(episode: dict, channel_name: str) -> dict:
-    """Formatear episodio de canal."""
-    thumbnails = episode.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
-    duration = episode.get("duration", None)
-    duration_seconds = episode.get("duration_seconds", 0)
-
     return {
         "videoId": episode.get("videoId"),
         "title": episode.get("title", "Unknown Episode"),
         "artist": channel_name,
-        "thumbnail": thumbnail,
-        "duration": duration,
-        "durationSeconds": duration_seconds,
+        "thumbnail": _thumb(episode),
+        "duration": episode.get("duration"),
+        "durationSeconds": episode.get("duration_seconds") or 0,
         "date": episode.get("date"),
         "type": "episode",
     }
 
 
 def _format_playlist(playlist: dict) -> dict:
-    """Formatear datos de playlist para respuesta API."""
-    thumbnails = playlist.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
     return {
         "playlistId": playlist.get("playlistId"),
         "title": playlist.get("title", "Unknown Playlist"),
-        "thumbnail": thumbnail,
+        "thumbnail": _thumb(playlist),
         "trackCount": playlist.get("count", 0),
     }
 
 
-def _format_library_song(song: dict) -> dict:
-    """Formatear datos de canción de biblioteca para respuesta API."""
-    artists = song.get("artists", [])
-    artist_name = artists[0]["name"] if artists else "Unknown Artist"
-
-    thumbnails = song.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
-    duration = song.get("duration", None)
-    duration_seconds = song.get("duration_seconds", 0)
-
-    return {
-        "videoId": song.get("videoId"),
-        "title": song.get("title", "Unknown Title"),
-        "artist": artist_name,
-        "thumbnail": thumbnail,
-        "duration": duration,
-        "durationSeconds": duration_seconds,
-        "type": "song",
-    }
-
-
-def _format_song(song: dict) -> dict:
-    """Formatear datos de canción para respuesta API."""
-    artists = song.get("artists", [])
-    artist_name = artists[0]["name"] if artists else "Unknown Artist"
-
-    thumbnails = song.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
-    duration = song.get("duration", None)
-    duration_seconds = song.get("duration_seconds", 0)
-
-    return {
-        "videoId": song.get("videoId"),
-        "title": song.get("title", "Unknown Title"),
-        "artist": artist_name,
-        "thumbnail": thumbnail,
-        "duration": duration,
-        "durationSeconds": duration_seconds,
-        "type": "song",
-    }
-
-
 def _format_podcast(podcast: dict) -> dict:
-    """Formatear datos de podcast para respuesta API."""
     author = podcast.get("author", {})
-    author_name = author.get("name", "Unknown") if isinstance(author, dict) else str(author) if author else "Unknown"
-
-    thumbnails = podcast.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
+    author_name = author.get("name", "Unknown") if isinstance(author, dict) else str(author or "Unknown")
     return {
         "podcastId": podcast.get("browseId"),
         "title": podcast.get("title", "Unknown Podcast"),
         "author": author_name,
-        "thumbnail": thumbnail,
+        "thumbnail": _thumb(podcast),
         "type": "podcast",
     }
 
 
 def _format_episode(episode: dict) -> dict:
-    """Formatear datos de episodio de podcast para respuesta API."""
     podcast = episode.get("podcast", {})
     podcast_name = podcast.get("name", "Unknown Podcast") if isinstance(podcast, dict) else "Unknown Podcast"
-
-    thumbnails = episode.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
-    duration = episode.get("duration", None)
-    duration_seconds = episode.get("duration_seconds", 0)
-
     return {
         "videoId": episode.get("videoId"),
+        "podcastId": podcast.get("id") if isinstance(podcast, dict) else None,
         "title": episode.get("title", "Unknown Episode"),
         "artist": podcast_name,
-        "thumbnail": thumbnail,
-        "duration": duration,
-        "durationSeconds": duration_seconds,
+        "thumbnail": _thumb(episode),
+        "duration": episode.get("duration"),
+        "durationSeconds": episode.get("duration_seconds") or 0,
         "type": "episode",
     }
 
 
 def _format_podcast_episode(episode: dict, podcast_name: str) -> dict:
-    """Formatear datos de episodio desde la vista de podcast."""
-    thumbnails = episode.get("thumbnails", [])
-    thumbnail = thumbnails[-1]["url"] if thumbnails else None
-
-    duration = episode.get("duration", None)
-    duration_seconds = episode.get("duration_seconds", 0)
-
-    # Fecha de publicación
-    date = episode.get("date", None)
-
     return {
         "videoId": episode.get("videoId"),
         "title": episode.get("title", "Unknown Episode"),
         "artist": podcast_name,
-        "thumbnail": thumbnail,
-        "duration": duration,
-        "durationSeconds": duration_seconds,
-        "date": date,
+        "thumbnail": _thumb(episode),
+        "duration": episode.get("duration"),
+        "durationSeconds": episode.get("duration_seconds") or 0,
+        "date": episode.get("date"),
         "description": episode.get("description", ""),
         "type": "episode",
     }

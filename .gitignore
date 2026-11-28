@@ -78,3 +78,5 @@ data/
 # Cache directories
 cache/
 .cache/
+.ruff_cache/
+static/

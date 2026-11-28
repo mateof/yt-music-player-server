@@ -1,80 +1,85 @@
-from fastapi import APIRouter, Query, HTTPException
+"""Búsqueda y navegación pública: canciones, podcasts, artistas, álbumes, radio y letras."""
 
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+
+from security import validate_video_id
 from services.youtube_music import (
-    search_songs,
-    search_by_genre,
-    search_podcasts,
-    search_episodes,
-    get_podcast_details,
+    get_album,
+    get_artist,
     get_home,
+    get_lyrics,
+    get_podcast_details,
+    get_radio,
+    search_by_genre,
+    search_episodes,
+    search_podcasts,
+    search_songs,
 )
 
 router = APIRouter(prefix="/api", tags=["search"])
 
 
 @router.get("/search")
-async def search(
-    q: str = Query(..., min_length=1, description="Término de búsqueda"),
-    type: str = Query("songs", description="Tipo: songs, podcasts, episodes"),
+def search(
+    q: str = Query(..., min_length=1, max_length=200, description="Término de búsqueda"),
+    type: Literal["songs", "podcasts", "episodes"] = Query("songs"),
 ):
-    """Buscar por término. Tipo puede ser: songs, podcasts, episodes."""
-    try:
-        if type == "podcasts":
-            results = search_podcasts(q)
-        elif type == "episodes":
-            results = search_episodes(q)
-        else:
-            results = search_songs(q)
-        return {"results": results, "query": q, "type": type}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    if type == "podcasts":
+        results = search_podcasts(q)
+    elif type == "episodes":
+        results = search_episodes(q)
+    else:
+        results = search_songs(q)
+    return {"results": results, "query": q, "type": type}
 
 
 @router.get("/search/genre/{genre}")
-async def search_genre(genre: str):
-    """Buscar canciones por género."""
-    try:
-        results = search_by_genre(genre)
-        return {"results": results, "genre": genre}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def search_genre(genre: str):
+    return {"results": search_by_genre(genre), "genre": genre}
 
 
 @router.get("/podcasts")
-async def podcasts(q: str = Query(..., min_length=1, description="Término de búsqueda")):
-    """Buscar podcasts por término."""
-    try:
-        results = search_podcasts(q)
-        return {"results": results, "query": q}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def podcasts(q: str = Query(..., min_length=1, max_length=200)):
+    return {"results": search_podcasts(q), "query": q}
 
 
 @router.get("/podcast/{podcast_id}")
-async def podcast_detail(podcast_id: str):
-    """Obtener detalles de un podcast y sus episodios ordenados por fecha descendente."""
-    try:
-        podcast = get_podcast_details(podcast_id)
-        return podcast
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def podcast_detail(podcast_id: str):
+    return get_podcast_details(podcast_id)
 
 
 @router.get("/episodes")
-async def episodes(q: str = Query(..., min_length=1, description="Término de búsqueda")):
-    """Buscar episodios de podcast por término."""
-    try:
-        results = search_episodes(q)
-        return {"results": results, "query": q}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def episodes(q: str = Query(..., min_length=1, max_length=200)):
+    return {"results": search_episodes(q), "query": q}
 
 
 @router.get("/home")
-async def home():
-    """Obtener recomendaciones y contenido popular."""
-    try:
-        results = get_home()
-        return {"results": results}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def home():
+    return {"results": get_home()}
+
+
+@router.get("/artist/{channel_id}")
+def artist(channel_id: str):
+    return get_artist(channel_id)
+
+
+@router.get("/album/{browse_id}")
+def album(browse_id: str):
+    return get_album(browse_id)
+
+
+@router.get("/radio/{video_id}")
+def radio(video_id: str, limit: int = Query(50, ge=1, le=100)):
+    validate_video_id(video_id)
+    return {"tracks": get_radio(video_id, limit=limit)}
+
+
+@router.get("/lyrics/{video_id}")
+def lyrics(video_id: str):
+    validate_video_id(video_id)
+    result = get_lyrics(video_id)
+    if not result:
+        raise HTTPException(status_code=404, detail="Letra no disponible")
+    return result
