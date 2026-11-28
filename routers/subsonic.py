@@ -21,10 +21,9 @@ from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 from xml.sax.saxutils import quoteattr
 
+import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
-
-import httpx
 
 import config
 import db
