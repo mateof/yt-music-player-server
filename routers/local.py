@@ -1,235 +1,192 @@
-"""Router para gestión de archivos locales descargados."""
+"""Gestión de archivos descargados en el servidor (data/<playlist>/)."""
 
-import os
+import json
+import logging
+import shutil
 import zipfile
-import io
 from pathlib import Path
-from typing import List
 
 from fastapi import APIRouter, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+
+from config import AUDIO_EXTENSIONS, DATA_DIR, INTERNAL_DIRS, content_type_for
+from security import content_disposition, safe_path
+from services.cache import format_size
+from services.jobs import MANIFEST
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/local", tags=["local"])
 
-# Directorio base donde están las descargas
-DATA_DIR = Path(__file__).parent.parent / "data"
+
+def _audio_files(folder: Path) -> list[Path]:
+    return sorted(
+        (f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS),
+        key=lambda f: f.name.lower(),
+    )
 
 
-class LocalTrack(BaseModel):
-    filename: str
-    title: str
-    size: int
-    path: str
+def _playlist_dir(name: str) -> Path:
+    if name in INTERNAL_DIRS:
+        raise HTTPException(status_code=404, detail="Playlist no encontrada")
+    path = safe_path(DATA_DIR, name)
+    if not path.is_dir():
+        raise HTTPException(status_code=404, detail="Playlist no encontrada")
+    return path
 
 
-class LocalPlaylist(BaseModel):
-    name: str
-    folder: str
-    trackCount: int
-    totalSize: int
-
-
-class LocalPlaylistDetail(BaseModel):
-    name: str
-    folder: str
-    tracks: List[LocalTrack]
-    totalSize: int
-
-
-def _get_file_size_mb(size_bytes: int) -> str:
-    """Convertir bytes a formato legible."""
-    if size_bytes < 1024:
-        return f"{size_bytes} B"
-    elif size_bytes < 1024 * 1024:
-        return f"{size_bytes / 1024:.1f} KB"
-    else:
-        return f"{size_bytes / (1024 * 1024):.1f} MB"
+def _audio_file(playlist: str, filename: str) -> Path:
+    folder = _playlist_dir(playlist)
+    path = safe_path(folder, filename)
+    if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise HTTPException(status_code=404, detail="Archivo no encontrado")
+    return path
 
 
 @router.get("/playlists")
-async def list_local_playlists() -> dict:
-    """
-    Listar todas las playlists descargadas localmente.
-    """
+def list_local_playlists() -> dict:
     if not DATA_DIR.exists():
         return {"playlists": []}
-
     playlists = []
     for folder in DATA_DIR.iterdir():
-        if folder.is_dir():
-            # Contar archivos de audio
-            audio_files = list(folder.glob("*.mp3")) + list(folder.glob("*.m4a")) + \
-                         list(folder.glob("*.webm")) + list(folder.glob("*.opus"))
-
-            total_size = sum(f.stat().st_size for f in audio_files)
-
-            playlists.append({
-                "name": folder.name,
-                "folder": str(folder),
-                "trackCount": len(audio_files),
-                "totalSize": total_size,
-                "totalSizeFormatted": _get_file_size_mb(total_size),
-            })
-
-    # Ordenar por nombre
-    playlists.sort(key=lambda x: x["name"].lower())
-
+        if not folder.is_dir() or folder.name in INTERNAL_DIRS or folder.name.startswith("."):
+            continue
+        files = _audio_files(folder)
+        total = sum(f.stat().st_size for f in files)
+        playlists.append({
+            "name": folder.name,
+            "folder": folder.name,
+            "trackCount": len(files),
+            "totalSize": total,
+            "totalSizeFormatted": format_size(total),
+        })
+    playlists.sort(key=lambda p: p["name"].lower())
     return {"playlists": playlists}
 
 
 @router.get("/playlist/{playlist_name}")
-async def get_local_playlist(playlist_name: str) -> dict:
-    """
-    Obtener detalles de una playlist local.
-    """
-    playlist_dir = DATA_DIR / playlist_name
+def get_local_playlist(playlist_name: str) -> dict:
+    folder = _playlist_dir(playlist_name)
+    try:
+        manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+        by_file = {v: k for k, v in manifest.items()}
+    except (OSError, ValueError):
+        by_file = {}
 
-    if not playlist_dir.exists() or not playlist_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Playlist no encontrada")
-
-    # Listar archivos de audio
-    audio_extensions = (".mp3", ".m4a", ".webm", ".opus", ".ogg", ".wav")
     tracks = []
-    total_size = 0
-
-    for file in sorted(playlist_dir.iterdir()):
-        if file.is_file() and file.suffix.lower() in audio_extensions:
-            size = file.stat().st_size
-            total_size += size
-
-            # Extraer título del nombre de archivo (sin extensión)
-            title = file.stem
-
-            tracks.append({
-                "filename": file.name,
-                "title": title,
-                "size": size,
-                "sizeFormatted": _get_file_size_mb(size),
-                "path": str(file),
-                "extension": file.suffix.lower(),
-            })
-
+    total = 0
+    for f in _audio_files(folder):
+        size = f.stat().st_size
+        total += size
+        tracks.append({
+            "filename": f.name,
+            "title": f.stem,
+            "size": size,
+            "sizeFormatted": format_size(size),
+            "path": f"{folder.name}/{f.name}",
+            "extension": f.suffix.lower(),
+            "videoId": by_file.get(f.name),
+        })
     return {
         "name": playlist_name,
-        "folder": str(playlist_dir),
+        "folder": folder.name,
         "tracks": tracks,
         "trackCount": len(tracks),
-        "totalSize": total_size,
-        "totalSizeFormatted": _get_file_size_mb(total_size),
+        "totalSize": total,
+        "totalSizeFormatted": format_size(total),
     }
 
 
 @router.get("/stream/{playlist_name}/{filename}")
-async def stream_local_file(playlist_name: str, filename: str):
-    """
-    Reproducir un archivo de audio local.
-    """
-    file_path = DATA_DIR / playlist_name / filename
-
-    if not file_path.exists() or not file_path.is_file():
-        raise HTTPException(status_code=404, detail="Archivo no encontrado")
-
-    # Determinar content type
-    extension = file_path.suffix.lower()
-    content_types = {
-        ".mp3": "audio/mpeg",
-        ".m4a": "audio/mp4",
-        ".webm": "audio/webm",
-        ".opus": "audio/opus",
-        ".ogg": "audio/ogg",
-        ".wav": "audio/wav",
-    }
-    content_type = content_types.get(extension, "audio/mpeg")
-
-    return FileResponse(
-        path=file_path,
-        media_type=content_type,
-        filename=filename,
-    )
+def stream_local_file(playlist_name: str, filename: str):
+    path = _audio_file(playlist_name, filename)
+    return FileResponse(path, media_type=content_type_for(path.suffix))
 
 
 @router.get("/download/{playlist_name}/{filename}")
-async def download_local_file(playlist_name: str, filename: str):
-    """
-    Descargar un archivo de audio individual.
-    """
-    file_path = DATA_DIR / playlist_name / filename
-
-    if not file_path.exists() or not file_path.is_file():
-        raise HTTPException(status_code=404, detail="Archivo no encontrado")
-
+def download_local_file(playlist_name: str, filename: str):
+    path = _audio_file(playlist_name, filename)
     return FileResponse(
-        path=file_path,
-        filename=filename,
+        path,
         media_type="application/octet-stream",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"'
-        }
+        headers={"Content-Disposition": content_disposition(path.name)},
     )
 
 
+class _ZipStream:
+    """Objeto tipo fichero de sólo escritura que acumula trozos para el streaming."""
+
+    def __init__(self):
+        self.chunks: list[bytes] = []
+        self.pos = 0
+
+    def write(self, data: bytes) -> int:
+        self.chunks.append(bytes(data))
+        self.pos += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        return self.pos
+
+    def flush(self) -> None:
+        pass
+
+    def pop(self) -> bytes:
+        data = b"".join(self.chunks)
+        self.chunks.clear()
+        return data
+
+
+def _zip_iter(files: list[Path]):
+    buffer = _ZipStream()
+    # ZIP_STORED: los MP3/M4A ya están comprimidos
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as zf:
+        for f in files:
+            with open(f, "rb") as src, zf.open(f.name, "w", force_zip64=True) as dest:
+                while chunk := src.read(1024 * 1024):
+                    dest.write(chunk)
+                    yield buffer.pop()
+            yield buffer.pop()
+    yield buffer.pop()
+
+
 @router.get("/download-zip/{playlist_name}")
-async def download_playlist_zip(playlist_name: str):
-    """
-    Descargar toda la playlist como archivo ZIP.
-    """
-    playlist_dir = DATA_DIR / playlist_name
-
-    if not playlist_dir.exists() or not playlist_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Playlist no encontrada")
-
-    # Crear ZIP en memoria
-    zip_buffer = io.BytesIO()
-
-    audio_extensions = (".mp3", ".m4a", ".webm", ".opus", ".ogg", ".wav")
-
-    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-        for file in playlist_dir.iterdir():
-            if file.is_file() and file.suffix.lower() in audio_extensions:
-                zip_file.write(file, file.name)
-
-    zip_buffer.seek(0)
-
+def download_playlist_zip(playlist_name: str):
+    folder = _playlist_dir(playlist_name)
+    files = _audio_files(folder)
     return StreamingResponse(
-        zip_buffer,
+        _zip_iter(files),
         media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="{playlist_name}.zip"'
-        }
+        headers={"Content-Disposition": content_disposition(f"{folder.name}.zip")},
     )
 
 
 @router.delete("/playlist/{playlist_name}")
 async def delete_local_playlist(playlist_name: str):
-    """
-    Eliminar una playlist local y todos sus archivos.
-    """
-    playlist_dir = DATA_DIR / playlist_name
-
-    if not playlist_dir.exists() or not playlist_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Playlist no encontrada")
-
-    import shutil
+    folder = _playlist_dir(playlist_name)
     try:
-        shutil.rmtree(playlist_dir)
-        return {"success": True, "message": f"Playlist '{playlist_name}' eliminada"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error al eliminar: {str(e)}")
+        await run_in_threadpool(shutil.rmtree, folder)
+    except OSError as e:
+        logger.error("Error eliminando %s: %s", folder, e)
+        raise HTTPException(status_code=500, detail="No se pudo eliminar la playlist")
+    return {"success": True, "message": f"Playlist '{playlist_name}' eliminada"}
 
 
 @router.delete("/playlist/{playlist_name}/{filename}")
-async def delete_local_file(playlist_name: str, filename: str):
-    """
-    Eliminar un archivo de audio individual.
-    """
-    file_path = DATA_DIR / playlist_name / filename
-
-    if not file_path.exists() or not file_path.is_file():
-        raise HTTPException(status_code=404, detail="Archivo no encontrado")
-
+def delete_local_file(playlist_name: str, filename: str):
+    path = _audio_file(playlist_name, filename)
     try:
-        file_path.unlink()
-        return {"success": True, "message": f"Archivo '{filename}' eliminado"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error al eliminar: {str(e)}")
+        path.unlink()
+    except OSError as e:
+        logger.error("Error eliminando %s: %s", path, e)
+        raise HTTPException(status_code=500, detail="No se pudo eliminar el archivo")
+
+    manifest_file = path.parent / MANIFEST
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        manifest = {k: v for k, v in manifest.items() if v != filename}
+        manifest_file.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+    return {"success": True, "message": f"Archivo '{filename}' eliminado"}
