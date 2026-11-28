@@ -123,6 +123,15 @@ def _escape(value) -> str:
     return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _compact(value):
+    """Quita los campos None: en Subsonic los opcionales se omiten (algunas apps fallan con null)."""
+    if isinstance(value, dict):
+        return {k: _compact(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_compact(v) for v in value]
+    return value
+
+
 def _respond(params: dict, payload: dict | None = None, status: str = "ok") -> Response:
     body = {
         "status": status,
@@ -133,7 +142,7 @@ def _respond(params: dict, payload: dict | None = None, status: str = "ok") -> R
         **(payload or {}),
     }
     if params.get("f") in ("json", "jsonp"):
-        return JSONResponse({"subsonic-response": body})
+        return JSONResponse({"subsonic-response": _compact(body)})
     xml = _xml("subsonic-response", {"xmlns": "http://subsonic.org/restapi", **body})
     return Response('<?xml version="1.0" encoding="UTF-8"?>' + xml, media_type="application/xml")
 
