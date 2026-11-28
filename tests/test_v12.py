@@ -366,6 +366,7 @@ def test_subsonic_podcasts(client, monkeypatch):
     chans = call("getPodcasts")["podcasts"]["channel"]
     assert [ch["title"] for ch in chans] == ["Mi canal", "Mi podcast"]
     ep = chans[1]["episode"][0]
+    assert "null" not in c.get("/rest/getPodcasts", params=base).text  # opcionales omitidos, no null
     assert ep["streamId"] == "yt-ep1aaaaaaaa" and ep["status"] == "completed" and ep["publishDate"] == "2024-01-15T00:00:00Z"
     assert ep["artist"] == "Mi podcast" and ep["duration"] == 3600
     assert set(seen_users) == {"admin"}  # el usuario llega a los hilos paralelos
