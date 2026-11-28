@@ -22,6 +22,12 @@ import config
 logger = logging.getLogger(__name__)
 
 STARTED_AT = time.time()
+
+
+def _chromaprint() -> bool:
+    from services import recognize
+
+    return recognize.chromaprint_available()
 MAX_ERRORS = 50
 
 # ---------- filtrado de secretos ----------
@@ -199,7 +205,8 @@ def status() -> dict:
         "ytmusicapi": _pkg_version("ytmusicapi"),
         "ffmpeg": bool(shutil.which("ffmpeg")),
         "deno": bool(shutil.which("deno")),
-        "fpcalc": bool(shutil.which("fpcalc")),
+        # Huellas Chromaprint (fpcalc o ffmpeg con el muxer chromaprint)
+        "fpcalc": _chromaprint(),
         "disk": disk(),
         "jobs": _jobs_summary(),
         "users": len(users.list_users()) or 1,

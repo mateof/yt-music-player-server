@@ -39,8 +39,8 @@ Backend API to interact with YouTube Music. Search songs, stream audio, manage p
 - Python 3.11+
 - FFmpeg
 - A JavaScript runtime for yt-dlp: [Deno](https://deno.com) (recommended) or Node.js — YouTube requires it to resolve its JS challenges
-- Optional: `fpcalc` (Chromaprint, package `libchromaprint-tools`) for song recognition
-- Docker image already includes FFmpeg, Deno and fpcalc
+- Optional for song recognition: `fpcalc` (Chromaprint, package `libchromaprint-tools`) or an FFmpeg built with `--enable-chromaprint`
+- The Docker image already includes Deno and a minimal FFmpeg (audio, cover art and Chromaprint only) compiled in the image build, so it is much smaller than with Debian's FFmpeg
 
 ## Quick Start
 
@@ -78,7 +78,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 | `SUBSONIC_PASSWORD` | *(generated)* | Fixed Subsonic password for `admin`. Otherwise each user gets a generated one (see *Settings → Subsonic* in the frontend). |
 | `LASTFM_API_KEY` / `LASTFM_API_SECRET` | *(empty)* | Enables Last.fm scrobbling ([create an API account](https://www.last.fm/api/account/create)). ListenBrainz only needs the user token. |
 | `DISABLE_SCHEDULER` | *(empty)* | `1` disables scheduled syncs, the periodic cookie check, automatic backups and the cleanup of expired parties. |
-| `ACOUSTID_API_KEY` | *(empty)* | Enables song recognition ([get a free key](https://acoustid.org/new-application)). Also needs `fpcalc` and FFmpeg. |
+| `ACOUSTID_API_KEY` | *(empty)* | Enables song recognition ([get a free key](https://acoustid.org/new-application)). Also needs Chromaprint (`fpcalc` or FFmpeg with Chromaprint; included in the Docker image). |
 | `PASSKEY_ORIGINS` | `https://mateof.github.io,http://localhost:5173,http://localhost:4173` | Comma-separated frontend origins allowed to register/use passkeys (the backend's own origin is always allowed). The RP ID is the hostname of the origin. |
 | `BACKUP_INTERVAL_HOURS` | `24` | Automatic backup of `app.db` and every `browser.json` to `userdata/backups/`. `0` disables it. |
 | `BACKUP_KEEP` | `7` | Number of backups kept. |
