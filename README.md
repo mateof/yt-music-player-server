@@ -24,13 +24,23 @@ Backend API to interact with YouTube Music. Search songs, stream audio, manage p
 - ID3 tags and cover art for the downloaded library
 - Server-side playback positions, listening history and player state (continue on another device)
 - Scrobbling to ListenBrainz and Last.fm
+- **Connect**: control playback on your other devices (WebSocket hub per user)
+- **Party mode**: guests join with a 6-character code (no token), propose songs and vote; the host plays
+- **Import playlists** from Spotify, Apple Music, YouTube, plain text or CSV (Exportify, TuneMyMusic) with background matching
+- **M3U and RSS export** of downloaded folders (Jellyfin / Navidrome / Plex, podcast apps)
+- **Song recognition** with Chromaprint + AcoustID
+- **Listening stats** ("Wrapped") and personal mixes computed from the server history
+- **Server status** for admins (versions, disk, jobs, recent errors without secrets), **in-app yt-dlp update** and restart
+- **Automatic backups** of the database and credentials, with restore
+- **Passkeys** (WebAuthn) to log in without pasting the token
 
 ## Requirements
 
 - Python 3.11+
 - FFmpeg
 - A JavaScript runtime for yt-dlp: [Deno](https://deno.com) (recommended) or Node.js — YouTube requires it to resolve its JS challenges
-- Docker image already includes FFmpeg and Deno
+- Optional: `fpcalc` (Chromaprint, package `libchromaprint-tools`) for song recognition
+- Docker image already includes FFmpeg, Deno and fpcalc
 
 ## Quick Start
 
@@ -67,7 +77,11 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 | `API_TOKEN` | *(empty)* | If set, every `/api/*` route except `/api/health` requires `X-API-Key: <token>` or `?api_key=<token>`. It is the token of the `admin` user and is required to create more users. **Recommended whenever the port is reachable from a network.** |
 | `SUBSONIC_PASSWORD` | *(generated)* | Fixed Subsonic password for `admin`. Otherwise each user gets a generated one (see *Settings → Subsonic* in the frontend). |
 | `LASTFM_API_KEY` / `LASTFM_API_SECRET` | *(empty)* | Enables Last.fm scrobbling ([create an API account](https://www.last.fm/api/account/create)). ListenBrainz only needs the user token. |
-| `DISABLE_SCHEDULER` | *(empty)* | `1` disables scheduled syncs and the periodic cookie check. |
+| `DISABLE_SCHEDULER` | *(empty)* | `1` disables scheduled syncs, the periodic cookie check, automatic backups and the cleanup of expired parties. |
+| `ACOUSTID_API_KEY` | *(empty)* | Enables song recognition ([get a free key](https://acoustid.org/new-application)). Also needs `fpcalc` and FFmpeg. |
+| `PASSKEY_ORIGINS` | `https://mateof.github.io,http://localhost:5173,http://localhost:4173` | Comma-separated frontend origins allowed to register/use passkeys (the backend's own origin is always allowed). The RP ID is the hostname of the origin. |
+| `BACKUP_INTERVAL_HOURS` | `24` | Automatic backup of `app.db` and every `browser.json` to `userdata/backups/`. `0` disables it. |
+| `BACKUP_KEEP` | `7` | Number of backups kept. |
 | `DATA_DIR` | `./data` | Downloaded music and cache |
 | `USERDATA_DIR` | `./userdata` | YouTube Music credentials (`browser.json`) |
 | `STATIC_DIR` | `./static` | If it contains an `index.html` (a frontend build made with `--base=./`), it is served at `/` |
@@ -99,7 +113,21 @@ Each folder of `data/` is exposed as a playlist; artists and albums come from th
 
 ### Data
 
-SQLite database at `USERDATA_DIR/app.db` (users, history, positions, jobs, schedules, settings).
+SQLite database at `USERDATA_DIR/app.db` (users, history, positions, jobs, schedules, settings, parties,
+passkeys and sessions).
+
+### Backups and restore
+
+Backups are zip files in `userdata/backups/backup-YYYYmmdd-HHMMSS.zip` (SQLite online backup + credentials).
+Restoring (from the list or by uploading a zip) only *prepares* the restore: it is applied on the next start,
+after taking a safety backup of the current state. Use *Restart* in the frontend or restart the container.
+
+### yt-dlp updates and restart
+
+Admins can update yt-dlp from the app: it is installed with `pip install --target userdata/_pylib`
+(works as the unprivileged container user), and `userdata/_pylib` is put first in `sys.path` at startup.
+Delete that folder to go back to the version of the image. *Restart* (`POST /api/admin/restart`) simply exits
+the process: Docker brings it back thanks to `restart: unless-stopped` (already set in the compose files).
 
 ## API documentation
 
@@ -130,6 +158,15 @@ SQLite database at `USERDATA_DIR/app.db` (users, history, positions, jobs, sched
 | `/api/me/scrobbling` · `POST /api/me/scrobble` | Scrobbling |
 | `/api/users` · `/api/schedules` · `/api/settings/notifications` | Administration |
 | `/rest/*` | Subsonic / OpenSubsonic API |
+| `WS /api/ws?api_key=` · `GET /api/connect/devices` | Connect (remote control between devices) |
+| `/api/party` · `/api/party/{code}/…` | Party mode (guest routes are public, rate limited) |
+| `POST /api/import/parse` · `POST /api/import/match` · `GET /api/import/match/{id}` | Import playlists |
+| `GET /api/local/playlists/{name}/m3u` · `GET /api/feeds` · `GET /feeds/{key}/{name}.xml` | M3U / RSS feeds |
+| `POST /api/recognize` | Recognize a song (multipart `audio`) |
+| `GET /api/me/stats` · `GET /api/me/mixes` | Stats and mixes |
+| `GET /api/admin/status` · `/api/admin/ytdlp/update` · `POST /api/admin/restart` | Server status (admin) |
+| `/api/admin/backups` | Backups (admin) |
+| `/api/auth/passkeys/…` · `POST /api/auth/session/logout` | Passkeys and sessions |
 
 ## Development
 

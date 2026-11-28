@@ -26,6 +26,10 @@ Deploy YouTube Music API using Docker and the image published in GitHub Containe
 | `LOG_LEVEL` | `INFO` by default. |
 | `SUBSONIC_PASSWORD` | Optional fixed Subsonic password for `admin` (Symfonium, Feishin, DSub…). |
 | `LASTFM_API_KEY` / `LASTFM_API_SECRET` | Optional, enables Last.fm scrobbling. |
+| `ACOUSTID_API_KEY` | Optional, enables song recognition ([free key](https://acoustid.org/new-application)). |
+| `PASSKEY_ORIGINS` | Frontend origins allowed to use passkeys, comma separated (default `https://mateof.github.io,http://localhost:5173,http://localhost:4173`). |
+| `BACKUP_INTERVAL_HOURS` | Hours between automatic backups of `userdata/` (default `24`, `0` disables them). |
+| `BACKUP_KEEP` | Backups kept in `userdata/backups/` (default `7`). |
 
 ### Users, schedules and notifications
 
@@ -35,7 +39,11 @@ Everything is stored in `userdata/app.db`: back up the `userdata/` folder.
 ### Volumes
 
 - `./data` - Downloaded music files and streaming cache (`_cache/`)
-- `./userdata` - Authentication credentials
+- `./userdata` - Authentication credentials, database (`app.db`), backups (`backups/`) and yt-dlp updates
+  installed from the app (`_pylib/`, delete it to go back to the version of the image)
+
+Keep `restart: unless-stopped`: *Restart* in the app (needed after updating yt-dlp or restoring a backup)
+just exits the process and Docker starts it again.
 
 The container starts as root only to fix the ownership of these folders, then runs the app as `PUID:PGID`.
 

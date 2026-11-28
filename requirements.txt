@@ -7,3 +7,5 @@ yt-dlp[default]>=2026.11.23
 httpx>=0.27,<1.0
 python-multipart>=0.0.9
 mutagen>=1.47
+# Passkeys (WebAuthn)
+webauthn>=2.0,<4.0
