@@ -80,3 +80,6 @@ cache/
 .cache/
 .ruff_cache/
 static/
+userdata/*.bak
+userdata/users/
+userdata/app.db*

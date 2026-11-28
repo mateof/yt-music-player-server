@@ -249,3 +249,22 @@ def test_subsonic(client):
     # regenerar contraseña invalida la anterior
     c.post("/api/subsonic/password", headers=ADMIN)
     assert call("ping")["status"] == "failed"
+
+
+def test_logout_can_be_undone(client, monkeypatch):
+    c, _ = client
+    import json
+
+    import config
+    from services import auth
+
+    config.AUTH_FILE.parent.mkdir(parents=True, exist_ok=True)
+    config.AUTH_FILE.write_text(json.dumps({"cookie": "SAPISID=x"}))
+    monkeypatch.setattr(auth, "check_credentials", lambda user=None: True)
+    assert c.post("/api/auth/logout", headers=ADMIN).json()["success"]
+    status = c.get("/api/auth/status", headers=ADMIN).json()
+    assert status["authenticated"] is False and status["can_restore"] is True
+    assert c.post("/api/auth/restore", headers=ADMIN).json()["success"]
+    assert config.AUTH_FILE.exists()
+    assert c.get("/api/auth/status", headers=ADMIN).json()["can_restore"] is False
+    assert c.post("/api/auth/restore", headers=ADMIN).status_code == 400

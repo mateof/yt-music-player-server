@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from services.auth import check_credentials, get_auth_status, logout, save_credentials
+from services.auth import check_credentials, get_auth_status, logout, restore, save_credentials
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -24,6 +24,7 @@ class AuthStatusResponse(BaseModel):
     message: str
     expired: bool = False
     last_check: Optional[str] = None
+    can_restore: bool = False
 
 
 @router.get("/status", response_model=AuthStatusResponse)
@@ -47,6 +48,15 @@ def auth_check():
     """Comprueba ahora contra YouTube si las cookies siguen siendo válidas."""
     check_credentials()
     return get_auth_status()
+
+
+@router.post("/restore", response_model=AuthResponse)
+def auth_restore():
+    """Deshace el último «cerrar sesión» recuperando las credenciales anteriores."""
+    result = restore()
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail=result["message"])
+    return result
 
 
 @router.post("/logout", response_model=AuthResponse)

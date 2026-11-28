@@ -207,6 +207,7 @@ def save_credentials(headers_raw: str, user: User | None = None) -> dict:
             ) from e
 
         tmp_file.replace(auth_file)
+        _backup_file(user).unlink(missing_ok=True)
         _invalidate(user)
         _set_status(user, expired=False)
         logger.info("Credenciales de YouTube Music guardadas (%s)", user.name)
@@ -224,16 +225,40 @@ def save_credentials(headers_raw: str, user: User | None = None) -> dict:
             pass
 
 
+def _backup_file(user: User):
+    return user.auth_file.with_name(user.auth_file.name + ".bak")
+
+
+def can_restore(user: User | None = None) -> bool:
+    return _backup_file(_user(user)).exists()
+
+
 def logout(user: User | None = None) -> dict:
+    """Desconecta YouTube Music guardando una copia para poder deshacerlo."""
     user = _user(user)
     try:
-        user.auth_file.unlink(missing_ok=True)
+        if user.auth_file.exists():
+            user.auth_file.replace(_backup_file(user))
         _invalidate(user)
         db.execute("DELETE FROM auth_status WHERE user_id=?", (user.id,))
         return {"success": True, "message": "Sesión cerrada correctamente"}
     except OSError as e:
         logger.error("Error al cerrar sesión: %s", e)
         return {"success": False, "message": "Error al cerrar sesión"}
+
+
+def restore(user: User | None = None) -> dict:
+    """Recupera las credenciales guardadas al desconectar."""
+    user = _user(user)
+    backup = _backup_file(user)
+    if not backup.exists():
+        return {"success": False, "message": "No hay credenciales anteriores que restaurar"}
+    if user.auth_file.exists():
+        return {"success": False, "message": "Ya hay una sesión activa"}
+    backup.replace(user.auth_file)
+    _invalidate(user)
+    check_credentials(user)
+    return {"success": True, "message": "Sesión anterior restaurada"}
 
 
 def _set_status(user: User, expired: bool) -> None:
@@ -301,7 +326,7 @@ def check_all_users() -> None:
 def get_auth_status(user: User | None = None) -> dict:
     user = _user(user)
     expired, last_check = _stored_status(user)
-    base = {"expired": False, "last_check": last_check}
+    base = {"expired": False, "last_check": last_check, "can_restore": can_restore(user)}
     if not is_authenticated(user):
         return {"authenticated": False, "message": "No autenticado", **base}
     if get_authenticated_ytmusic(user) is None:
