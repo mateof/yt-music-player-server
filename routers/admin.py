@@ -158,6 +158,27 @@ class ServerSettingsBody(BaseModel):
     write_m3u: Optional[bool] = None
 
 
+class RecognizeSettingsBody(BaseModel):
+    api_key: str = Field("", max_length=64)
+
+
+@router.get("/api/settings/recognize", dependencies=admin_only)
+def get_recognize_settings():
+    from services import recognize
+
+    return recognize.key_settings()
+
+
+@router.put("/api/settings/recognize", dependencies=admin_only)
+def put_recognize_settings(body: RecognizeSettingsBody):
+    from services import recognize
+
+    try:
+        return recognize.save_key(body.api_key)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.get("/api/settings/server")
 def get_server_settings():
     return sponsorblock.server_settings()

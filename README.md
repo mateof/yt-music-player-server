@@ -14,7 +14,7 @@ Backend API to interact with YouTube Music. Search songs, stream audio, manage p
 - Local file management (stream, download, ZIP, delete)
 - Optional API token to protect the server
 - **Multi-user**: each user has their own token, YouTube Music credentials, history, playback positions and scrobbling
-- **Subsonic / OpenSubsonic API** (`/rest`) for the downloaded library: use Symfonium, Feishin, DSub, Substreamer, Amperfy…
+- **Subsonic / OpenSubsonic API** (`/rest`) for the downloaded library and your YouTube Music playlists (streamed): use Symfonium, Feishin, DSub, Substreamer, Amperfy…
 - **Scheduled sync** of playlists and podcasts (only new tracks/episodes) with **ntfy / Telegram notifications**
 - Periodic check of YouTube Music cookies with a warning when they expire
 - Persistent background downloads (resumed after a restart)
@@ -78,7 +78,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 | `SUBSONIC_PASSWORD` | *(generated)* | Fixed Subsonic password for `admin`. Otherwise each user gets a generated one (see *Settings → Subsonic* in the frontend). |
 | `LASTFM_API_KEY` / `LASTFM_API_SECRET` | *(empty)* | Enables Last.fm scrobbling ([create an API account](https://www.last.fm/api/account/create)). ListenBrainz only needs the user token. |
 | `DISABLE_SCHEDULER` | *(empty)* | `1` disables scheduled syncs, the periodic cookie check, automatic backups and the cleanup of expired parties. |
-| `ACOUSTID_API_KEY` | *(empty)* | Enables song recognition ([get a free key](https://acoustid.org/new-application)). Also needs Chromaprint (`fpcalc` or FFmpeg with Chromaprint; included in the Docker image). |
+| `ACOUSTID_API_KEY` | *(empty)* | Enables song recognition ([get a free key](https://acoustid.org/new-application)). Since 1.3.2 an admin can also set it in the frontend (*Settings → Server*); the variable wins if both are set. Also needs Chromaprint (`fpcalc` or FFmpeg with Chromaprint; included in the Docker image). |
 | `PASSKEY_ORIGINS` | `https://mateof.github.io,http://localhost:5173,http://localhost:4173` | Comma-separated frontend origins allowed to register/use passkeys (the backend's own origin is always allowed). The RP ID is the hostname of the origin. |
 | `BACKUP_INTERVAL_HOURS` | `24` | Automatic backup of `app.db` and every `browser.json` to `userdata/backups/`. `0` disables it. |
 | `BACKUP_KEEP` | `7` | Number of backups kept. |
@@ -110,6 +110,9 @@ Downloads, cache and schedules are shared; schedules, notifications and users ar
 Point the app to `http(s)://<server>:8000` with the username and the Subsonic password shown in the frontend
 (*Settings → Music apps*). Token auth (`t`+`s`), plain/`enc:` passwords and OpenSubsonic `apiKey` are supported.
 Each folder of `data/` is exposed as a playlist; artists and albums come from the ID3 tags.
+If the user has YouTube Music connected, their library playlists and *Liked* songs are listed too (ids `ytpl-…`)
+and play by streaming from YouTube (song ids `yt-<videoId>`, same cache as the web player); a playlist named like a
+downloaded folder gets a ` · YouTube Music` suffix.
 
 ### Data
 

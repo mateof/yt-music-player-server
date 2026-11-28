@@ -655,3 +655,26 @@ def test_watch_playlist_tracks_have_thumbnail_and_duration():
     assert song["thumbnail"] == "big"
     assert song["duration"] == "3:45"
     assert song["durationSeconds"] == 225
+
+
+def test_recognize_key_from_settings(client, monkeypatch):
+    c, _ = client
+    from services import recognize
+
+    monkeypatch.setattr(recognize, "chromaprint_available", lambda: True)
+    st = c.get("/api/settings/recognize", headers=ADMIN).json()
+    assert st["configured"] is False and st["available"] is False and st["from_env"] is False
+    assert "recognize" not in c.get("/api/health").json()["features"]
+    assert c.put("/api/settings/recognize", json={"api_key": "bad key"}, headers=ADMIN).status_code == 400
+    st = c.put("/api/settings/recognize", json={"api_key": "AbCdEf123"}, headers=ADMIN).json()
+    assert st["configured"] and st["available"] and st["key_hint"] == "AbC…"
+    assert "AbCdEf123" not in str(c.get("/api/settings/recognize", headers=ADMIN).json())
+    assert recognize.api_key() == "AbCdEf123"
+    assert "recognize" in c.get("/api/health").json()["features"]
+    # la variable de entorno manda
+    import config
+
+    monkeypatch.setattr(config, "ACOUSTID_API_KEY", "envkey123")
+    assert recognize.api_key() == "envkey123" and recognize.key_settings()["from_env"]
+    monkeypatch.setattr(config, "ACOUSTID_API_KEY", "")
+    assert c.put("/api/settings/recognize", json={"api_key": ""}, headers=ADMIN).json()["configured"] is False

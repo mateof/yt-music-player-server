@@ -3,19 +3,28 @@
 Permite usar apps como Symfonium, Feishin, DSub, Substreamer o Amperfy.
 Cada carpeta de data/ se expone como playlist y como directorio; artistas y
 álbumes salen de las etiquetas ID3.
+
+Si el usuario tiene YouTube Music conectado, sus playlists (y "Me gusta") también
+aparecen como playlists y directorios, con las canciones en streaming desde YouTube:
+ids `ytpl-<playlistId>` para las listas y `yt-<videoId>` para las canciones.
 """
 
 import hashlib
 import hmac
 import logging
 import random
+import re
 import secrets
-from collections import defaultdict
+import threading
+import time
+from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 from xml.sax.saxutils import quoteattr
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
+
+import httpx
 
 import config
 import db
@@ -314,6 +323,183 @@ def _indexes(lib: Library) -> list[dict]:
     ]
 
 
+# ---------- playlists de YouTube Music ----------
+
+YT_PREFIX = "yt-"
+YT_PL_PREFIX = "ytpl-"
+LIKED_ID = "LM"
+LIKED_TITLE = "Me gusta"
+_YT_LIST_TTL = 120
+_YT_SONGS_MAX = 5000
+_COVER_HOSTS = re.compile(r"^https://([a-z0-9-]+\.)*(ytimg\.com|googleusercontent\.com|ggpht\.com)/", re.I)
+
+_yt_lock = threading.Lock()
+_yt_lists: dict[str, tuple[float, list[dict]]] = {}
+_yt_songs: "OrderedDict[str, dict]" = OrderedDict()
+_yt_thumbs: dict[str, str] = {}
+_cover_http = httpx.Client(timeout=15, follow_redirects=True)
+
+
+def _remember_song(song: dict) -> None:
+    with _yt_lock:
+        _yt_songs[song["videoId"]] = song
+        _yt_songs.move_to_end(song["videoId"])
+        while len(_yt_songs) > _YT_SONGS_MAX:
+            _yt_songs.popitem(last=False)
+
+
+def _yt_song(song: dict, parent: str | None = None) -> dict:
+    album = song.get("album") or {}
+    return {
+        "id": YT_PREFIX + song["videoId"],
+        "parent": parent,
+        "isDir": False,
+        "title": song.get("title") or "",
+        "album": album.get("name") if isinstance(album, dict) else None,
+        "artist": song.get("artist") or UNKNOWN_ARTIST,
+        "coverArt": YT_PREFIX + song["videoId"],
+        # yt-dlp prefiere m4a (ver downloader.AUDIO_FORMAT)
+        "contentType": "audio/mp4",
+        "suffix": "m4a",
+        "duration": int(song.get("durationSeconds") or 0),
+        "type": "music",
+        "mediaType": "song",
+    }
+
+
+def _yt_library(user: User) -> list[dict]:
+    """Playlists de YouTube Music del usuario ([] si no lo tiene conectado). Caché breve."""
+    from services import youtube_music as ytm
+
+    now = time.monotonic()
+    with _yt_lock:
+        hit = _yt_lists.get(user.id)
+        if hit and now - hit[0] < _YT_LIST_TTL:
+            return hit[1]
+    try:
+        lists = ytm.get_library_playlists()
+    except ytm.AuthRequiredError:
+        lists = None
+    except Exception as e:
+        logger.info("Subsonic: no se pudieron leer las playlists de YouTube Music: %s", e)
+        return hit[1] if hit else []
+    result: list[dict] = []
+    if lists is not None:
+        # "Me gusta" va aparte; get_library_playlists a veces la incluye
+        result.append({"playlistId": LIKED_ID, "title": LIKED_TITLE, "thumbnail": None, "trackCount": 0})
+        result += [p for p in lists if p.get("playlistId") and p["playlistId"] != LIKED_ID]
+    with _yt_lock:
+        _yt_lists[user.id] = (now, result)
+        for p in result:
+            if p.get("thumbnail"):
+                _yt_thumbs[p["playlistId"]] = p["thumbnail"]
+    return result
+
+
+def _yt_playlist_meta(p: dict, owner: str, name: str | None = None) -> dict:
+    stamp = _iso(time.time())
+    return {
+        "id": YT_PL_PREFIX + p["playlistId"],
+        "name": name or p.get("title") or "YouTube Music",
+        "comment": "YouTube Music",
+        "songCount": int(p.get("trackCount") or 0),
+        "duration": 0,
+        "owner": owner,
+        "public": False,
+        "created": stamp,
+        "changed": stamp,
+        "coverArt": YT_PL_PREFIX + p["playlistId"],
+    }
+
+
+def _yt_playlists(lib: "Library", user: User) -> list[dict]:
+    """Metadatos Subsonic de las playlists de YouTube Music; si una se llama igual que una
+    carpeta descargada, se distingue con " · YouTube Music"."""
+    local_names = {items[0].playlist.lower() for items in lib.playlists.values()}
+    out = []
+    for p in _yt_library(user):
+        title = p.get("title") or "YouTube Music"
+        name = f"{title} · YouTube Music" if title.lower() in local_names else title
+        out.append(_yt_playlist_meta(p, user.name, name))
+    return out
+
+
+def _yt_playlist(playlist_id: str) -> tuple[dict, list[dict]]:
+    from services import youtube_music as ytm
+
+    try:
+        data = ytm.get_playlist(playlist_id)
+    except ytm.AuthRequiredError:
+        raise SubsonicError(50, "Conecta YouTube Music en la app para ver esta playlist")
+    except Exception as e:
+        logger.info("Subsonic: playlist %s de YouTube Music: %s", playlist_id, e)
+        raise SubsonicError(70, "Playlist no encontrada")
+    tracks = [t for t in data.get("tracks") or [] if t.get("videoId")]
+    for t in tracks:
+        _remember_song(t)
+    if data.get("thumbnail"):
+        _yt_thumbs[playlist_id] = data["thumbnail"]
+    elif tracks and tracks[0].get("thumbnail"):
+        _yt_thumbs.setdefault(playlist_id, tracks[0]["thumbnail"])
+    return data, tracks
+
+
+def _yt_playlist_full(playlist_id: str, user: User) -> dict:
+    data, tracks = _yt_playlist(playlist_id)
+    title = LIKED_TITLE if playlist_id == LIKED_ID else data.get("title")
+    meta = _yt_playlist_meta({"playlistId": playlist_id, "title": title, "trackCount": len(tracks)}, user.name)
+    meta["duration"] = sum(int(t.get("durationSeconds") or 0) for t in tracks)
+    meta["entry"] = [_yt_song(t, meta["id"]) for t in tracks]
+    return meta
+
+
+def _yt_song_by_id(song_id: str) -> dict:
+    video_id = song_id[len(YT_PREFIX):]
+    with _yt_lock:
+        song = _yt_songs.get(video_id)
+    if song is None:
+        from services import youtube_music as ytm
+
+        info = ytm.get_song_info(video_id)
+        if not info:
+            raise SubsonicError(70, "Canción no encontrada")
+        song = {"videoId": video_id, "title": info["title"], "artist": info["artist"],
+                "durationSeconds": info["duration"], "thumbnail": None}
+        _remember_song(song)
+    return song
+
+
+def _hires(url: str) -> str:
+    # Las miniaturas de YouTube Music vienen a 60-120 px; pedirlas grandes
+    return re.sub(r"=w\d+-h\d+", "=w544-h544", url)
+
+
+def _yt_cover(cover_id: str) -> Response:
+    if cover_id.startswith(YT_PL_PREFIX):
+        pid = cover_id[len(YT_PL_PREFIX):]
+        url = _yt_thumbs.get(pid)
+        if not url:
+            try:
+                _yt_playlist(pid)
+            except SubsonicError:
+                pass
+            url = _yt_thumbs.get(pid)
+    else:
+        video_id = cover_id[len(YT_PREFIX):]
+        with _yt_lock:
+            song = _yt_songs.get(video_id)
+        url = (song or {}).get("thumbnail") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    if not url or not _COVER_HOSTS.match(url):
+        raise SubsonicError(70, "Carátula no encontrada")
+    try:
+        r = _cover_http.get(_hires(url))
+        r.raise_for_status()
+    except httpx.HTTPError:
+        raise SubsonicError(70, "Carátula no encontrada")
+    return Response(content=r.content, media_type=r.headers.get("content-type", "image/jpeg"),
+                    headers={"Cache-Control": "private, max-age=86400"})
+
+
 # ---------- métodos ----------
 
 
@@ -385,7 +571,13 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
                  "coverArt": next((t.id for t in items if t.has_cover), None)}
                 for pid, items in sorted(lib.playlists.items(), key=lambda kv: kv[1][0].playlist.lower())
             ]
+            children += [{"id": p["id"], "parent": "1", "isDir": True, "title": p["name"], "coverArt": p["coverArt"]}
+                         for p in _yt_playlists(lib, user)]
             return _respond(params, {"directory": {"id": "1", "name": "YT Music Player", "child": children}})
+        if dir_id.startswith(YT_PL_PREFIX):
+            pl = _yt_playlist_full(dir_id[len(YT_PL_PREFIX):], user)
+            return _respond(params, {"directory": {"id": dir_id, "parent": "1", "name": pl["name"],
+                                                   "child": pl["entry"]}})
         if dir_id in lib.playlists:
             items = lib.playlists[dir_id]
             return _respond(params, {"directory": {"id": dir_id, "parent": "1", "name": items[0].playlist,
@@ -398,6 +590,8 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
             return _respond(params, {"directory": {"id": dir_id, "name": artist["name"], "child": artist["album"]}})
         raise SubsonicError(70, "Directorio no encontrado")
     if method == "getSong":
+        if params.get("id", "").startswith(YT_PREFIX):
+            return _respond(params, {"song": _yt_song(_yt_song_by_id(params["id"]))})
         track = lib.by_id.get(_require(params, "id"))
         if not track:
             raise SubsonicError(70, "Canción no encontrada")
@@ -432,9 +626,11 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
     if method == "getPlaylists":
         return _respond(params, {"playlists": {"playlist": [
             lib.playlist(pid, user.name) for pid in sorted(lib.playlists, key=lambda p: lib.playlists[p][0].playlist)
-        ]}})
+        ] + _yt_playlists(lib, user)}})
     if method == "getPlaylist":
         pid = _require(params, "id")
+        if pid.startswith(YT_PL_PREFIX):
+            return _respond(params, {"playlist": _yt_playlist_full(pid[len(YT_PL_PREFIX):], user)})
         if pid not in lib.playlists:
             raise SubsonicError(70, "Playlist no encontrada")
         return _respond(params, {"playlist": lib.playlist(pid, user.name, with_entries=True)})
@@ -461,6 +657,8 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
         return FileResponse(path, media_type=content_type_for(track.suffix))
     if method == "getCoverArt":
         cover_id = _require(params, "id")
+        if cover_id.startswith((YT_PREFIX, YT_PL_PREFIX)):
+            return _yt_cover(cover_id)
         track = lib.by_id.get(cover_id)
         if track is None:
             group = lib.albums.get(cover_id) or lib.artists.get(cover_id) or lib.playlists.get(cover_id) or []
@@ -471,12 +669,24 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
         data, mime = cover
         return Response(content=data, media_type=mime, headers={"Cache-Control": "private, max-age=86400"})
     if method == "scrobble":
-        track = lib.by_id.get(_require(params, "id"))
-        if track is None:
-            raise SubsonicError(70, "Canción no encontrada")
+        song_id = _require(params, "id")
+        video_id = None
+        thumbnail = None
+        source = "local"
+        if song_id.startswith(YT_PREFIX):
+            song = _yt_song_by_id(song_id)
+            album = song.get("album") or {}
+            video_id, thumbnail, source = song["videoId"], song.get("thumbnail"), "remote"
+            info = {"title": song.get("title") or "", "artist": song.get("artist") or "",
+                    "album": album.get("name") if isinstance(album, dict) else None,
+                    "durationSeconds": song.get("durationSeconds"), "timestamp": None}
+        else:
+            track = lib.by_id.get(song_id)
+            if track is None:
+                raise SubsonicError(70, "Canción no encontrada")
+            info = {"title": track.display_title, "artist": track.artist or "", "album": track.album,
+                    "durationSeconds": track.duration, "timestamp": None}
         submission = params.get("submission", "true").lower() != "false"
-        info = {"title": track.display_title, "artist": track.artist or "", "album": track.album,
-                "durationSeconds": track.duration, "timestamp": None}
         if params.get("time"):
             try:
                 info["timestamp"] = int(params["time"]) // 1000
@@ -488,8 +698,8 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
             db.execute(
                 "INSERT INTO history(user_id, video_id, title, artist, album, thumbnail, duration, source, played_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?)",
-                (user.id, None, info["title"], info["artist"], info["album"], None, info["durationSeconds"],
-                 "local", db.now_iso()),
+                (user.id, video_id, info["title"], info["artist"], info["album"], thumbnail, info["durationSeconds"],
+                 source, db.now_iso()),
             )
         try:
             scrobble.scrobble(user, info, "scrobble" if submission else "nowplaying")
@@ -515,6 +725,17 @@ async def subsonic(method: str, request: Request):
         return _error(params, e.code, e.message)
     set_current_user(user)
     from fastapi.concurrency import run_in_threadpool
+
+    # Canciones de YouTube: mismo streaming que la web (caché, Range, plan B)
+    if method in ("stream", "download") and params.get("id", "").startswith(YT_PREFIX):
+        from fastapi import HTTPException
+
+        from routers.stream import stream_audio
+
+        try:
+            return await stream_audio(params["id"][len(YT_PREFIX):], request)
+        except HTTPException as e:
+            return _error(params, 70 if e.status_code < 500 else 0, str(e.detail))
 
     try:
         return await run_in_threadpool(_handle, method, params, user, request)

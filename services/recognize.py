@@ -17,8 +17,11 @@ from pathlib import Path
 import httpx
 
 import config
+import db
 
 logger = logging.getLogger(__name__)
+
+SETTING_KEY = "acoustid_api_key"
 
 ACOUSTID_URL = "https://api.acoustid.org/v2/lookup"
 MAX_SECONDS = 20
@@ -48,8 +51,33 @@ def chromaprint_available() -> bool:
     return bool(shutil.which("ffmpeg")) and (bool(shutil.which("fpcalc")) or _ffmpeg_has_chromaprint())
 
 
+def api_key() -> str:
+    """Clave de AcoustID: la variable ACOUSTID_API_KEY manda; si no, la guardada desde Ajustes."""
+    return config.ACOUSTID_API_KEY or str(db.get_setting(SETTING_KEY, "") or "").strip()
+
+
+def key_settings() -> dict:
+    key = api_key()
+    return {
+        "configured": bool(key),
+        "from_env": bool(config.ACOUSTID_API_KEY),
+        "key_hint": f"{key[:3]}…" if key else None,
+        "chromaprint": chromaprint_available(),
+        "available": available(),
+    }
+
+
+def save_key(key: str) -> dict:
+    """Guarda (o borra, con "") la clave desde Ajustes. No cambia la de la variable de entorno."""
+    key = key.strip()
+    if key and (len(key) < 6 or len(key) > 64 or not key.isprintable() or " " in key):
+        raise ValueError("Clave de AcoustID no válida")
+    db.set_setting(SETTING_KEY, key)
+    return key_settings()
+
+
 def available() -> bool:
-    return bool(config.ACOUSTID_API_KEY) and chromaprint_available()
+    return bool(api_key()) and chromaprint_available()
 
 
 def _wav_seconds(path: Path) -> float:
@@ -95,7 +123,7 @@ def lookup(duration: int, fp: str) -> dict | None:
     try:
         r = httpx.post(
             ACOUSTID_URL,
-            data={"client": config.ACOUSTID_API_KEY, "duration": duration, "fingerprint": fp,
+            data={"client": api_key(), "duration": duration, "fingerprint": fp,
                   "meta": "recordings releasegroups compress", "format": "json"},
             timeout=15,
         )
@@ -105,7 +133,7 @@ def lookup(duration: int, fp: str) -> dict | None:
     if data.get("status") != "ok":
         message = (data.get("error") or {}).get("message", "error")
         logger.warning("AcoustID respondió con error: %s", message)
-        raise RecognizeError(502, "AcoustID rechazó la consulta (¿ACOUSTID_API_KEY válida?)")
+        raise RecognizeError(502, "AcoustID rechazó la consulta (¿la clave de AcoustID es válida?)")
     for result in sorted(data.get("results") or [], key=lambda x: -(x.get("score") or 0)):
         for rec in result.get("recordings") or []:
             if not rec.get("title"):
