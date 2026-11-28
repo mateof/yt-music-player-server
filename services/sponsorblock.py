@@ -18,7 +18,7 @@ _cache: dict[tuple[str, tuple[str, ...]], tuple[float, list[dict]]] = {}
 _lock = threading.Lock()
 
 SERVER_KEY = "server"
-SERVER_DEFAULTS = {"sponsorblock_downloads": True, "default_country": "ZZ"}
+SERVER_DEFAULTS = {"sponsorblock_downloads": True, "default_country": "ZZ", "write_m3u": True}
 
 
 def server_settings() -> dict:
@@ -30,6 +30,8 @@ def save_server_settings(changes: dict) -> dict:
     current = server_settings()
     if changes.get("sponsorblock_downloads") is not None:
         current["sponsorblock_downloads"] = bool(changes["sponsorblock_downloads"])
+    if changes.get("write_m3u") is not None:
+        current["write_m3u"] = bool(changes["write_m3u"])
     if changes.get("default_country"):
         code = str(changes["default_country"]).upper()[:2]
         if not code.isalpha():

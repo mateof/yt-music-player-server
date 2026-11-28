@@ -43,9 +43,10 @@ jobs:
             -v "$PWD/data:/app/data" -v "$PWD/userdata:/app/userdata" yt-music-api:ci
           for i in $(seq 1 30); do curl -fs localhost:8000/api/health && break; sleep 1; done
           curl -fs localhost:8000/api/health | grep -q '"auth_required":true'
+          curl -fs localhost:8000/api/health | grep -q '"features":\['
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/api/local/playlists)" = 401
           curl -fs -H 'X-API-Key: ci-token' localhost:8000/api/local/playlists
-          docker exec api sh -c 'deno --version && ffmpeg -version | head -1 && id -u'
+          docker exec api sh -c 'deno --version && ffmpeg -version | head -1 && fpcalc -version && id -u'
           test "$(docker exec api stat -c %u /proc/1)" = 1000
           test "$(stat -c %u data)" = 1000
       - name: Logs

@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 60
 COOKIE_CHECK_HOURS = 6
+MAINTENANCE_MINUTES = 10
 _FIELDS = ("type", "source_id", "name", "interval_hours", "enabled", "max_episodes")
 
 _stop = threading.Event()
@@ -195,15 +196,35 @@ def tick() -> None:
             _running.discard(schedule["id"])
 
 
+def maintenance() -> None:
+    """Tareas periódicas: copia de seguridad automática y limpieza de fiestas caducadas."""
+    from services import backups, party
+
+    try:
+        backups.maybe_auto_backup()
+    except Exception:
+        logger.exception("Copia de seguridad automática fallida")
+    try:
+        removed = party.cleanup_expired()
+        if removed:
+            logger.info("Eliminadas %d fiestas caducadas", removed)
+    except Exception:
+        logger.exception("Limpieza de fiestas fallida")
+
+
 def _loop() -> None:
     from services.auth import check_all_users
 
     last_cookie_check = 0.0
+    last_maintenance = 0.0
     while not _stop.is_set():
         try:
             if time.time() - last_cookie_check >= COOKIE_CHECK_HOURS * 3600:
                 last_cookie_check = time.time()
                 check_all_users()
+            if time.time() - last_maintenance >= MAINTENANCE_MINUTES * 60:
+                last_maintenance = time.time()
+                maintenance()
             tick()
         except Exception:
             logger.exception("Error en el planificador")

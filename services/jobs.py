@@ -232,6 +232,14 @@ def _run(job: Job, tracks: list[Track]) -> None:
 
 
 def _after_finish(job: Job) -> None:
+    if job.success:
+        try:
+            from services import feeds
+
+            if feeds.write_m3u_enabled():
+                feeds.write_m3u(Path(job.folder))
+        except Exception as e:
+            logger.warning("No se pudo escribir la M3U de %s: %s", job.playlist_name, e)
     if job.source.get("type") == "schedule":
         from services import schedules
 

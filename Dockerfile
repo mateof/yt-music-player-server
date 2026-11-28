@@ -23,9 +23,10 @@ ENV APP_VERSION=${VERSION} \
     DATA_DIR=/app/data \
     USERDATA_DIR=/app/userdata
 
-# FFmpeg (conversión/etiquetas) y Deno (runtime JS que yt-dlp necesita para YouTube)
+# FFmpeg (conversión/etiquetas), fpcalc de Chromaprint (reconocer canciones) y Deno (runtime JS
+# que yt-dlp necesita para YouTube)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg libchromaprint-tools \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 

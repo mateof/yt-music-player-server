@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import db
-from services import scrobble
+from services import scrobble, stats
 from services.auth import is_authenticated
 from services.users import auth_mode, current_user
 
@@ -116,7 +116,24 @@ def history(limit: int = Query(50, ge=1, le=500), offset: int = Query(0, ge=0)):
 @router.delete("/history")
 def clear_history():
     db.execute("DELETE FROM history WHERE user_id=?", (current_user().id,))
+    stats.invalidate(current_user().id)
     return {"success": True}
+
+
+# ---------- estadísticas y mixes ----------
+
+
+@router.get("/stats")
+def my_stats(
+    year: Optional[int] = Query(None, ge=2000, le=2100),
+    period: Literal["all", "year", "month", "week"] = Query("all"),
+):
+    return stats.compute(current_user().id, period=period, year=year)
+
+
+@router.get("/mixes")
+def my_mixes():
+    return stats.mixes(current_user().id)
 
 
 # ---------- estado del reproductor ----------

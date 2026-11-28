@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from config import AUDIO_EXTENSIONS, DATA_DIR, INTERNAL_DIRS, content_type_for
 from security import content_disposition, safe_path
-from services import local_library
+from services import feeds, local_library
 from services.cache import format_size
 from services.jobs import MANIFEST
 
@@ -74,6 +74,17 @@ def list_local_playlists() -> dict:
         })
     playlists.sort(key=lambda p: p["name"].lower())
     return {"playlists": playlists}
+
+
+@router.get("/playlists/{playlist_name}/m3u")
+def playlist_m3u(playlist_name: str):
+    """Lista M3U8 con rutas relativas a data/ (para Jellyfin/Navidrome/Plex)."""
+    folder = _playlist_dir(playlist_name)
+    return Response(
+        content=feeds.build_m3u(folder),
+        media_type="audio/x-mpegurl; charset=utf-8",
+        headers={"Content-Disposition": content_disposition(f"{folder.name}.m3u8")},
+    )
 
 
 @router.get("/playlist/{playlist_name}")
@@ -203,6 +214,7 @@ async def delete_local_playlist(playlist_name: str):
     except OSError as e:
         logger.error("Error eliminando %s: %s", folder, e)
         raise HTTPException(status_code=500, detail="No se pudo eliminar la playlist")
+    feeds.m3u_path(folder.name).unlink(missing_ok=True)
     return {"success": True, "message": f"Playlist '{playlist_name}' eliminada"}
 
 
@@ -222,4 +234,9 @@ def delete_local_file(playlist_name: str, filename: str):
         manifest_file.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     except (OSError, ValueError):
         pass
+    if feeds.m3u_path(path.parent.name).exists():
+        try:
+            feeds.write_m3u(path.parent)
+        except OSError as e:
+            logger.warning("No se pudo actualizar la M3U de %s: %s", path.parent.name, e)
     return {"success": True, "message": f"Archivo '{filename}' eliminado"}

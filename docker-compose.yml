@@ -14,11 +14,19 @@ services:
       # Token para proteger la API (recomendado si el puerto es accesible desde la red)
       - API_TOKEN=${API_TOKEN:-}
       # Usuario/grupo propietario de los volúmenes
-      # Contrase�a Subsonic fija para el admin (opcional; si no, se genera una)
+      # Contraseña Subsonic fija para el admin (opcional; si no, se genera una)
       - SUBSONIC_PASSWORD=${SUBSONIC_PASSWORD:-}
       # Scrobbling a Last.fm (crea una API key en https://www.last.fm/api/account/create)
       - LASTFM_API_KEY=${LASTFM_API_KEY:-}
       - LASTFM_API_SECRET=${LASTFM_API_SECRET:-}
+      # Reconocer canciones (clave gratuita en https://acoustid.org/new-application)
+      - ACOUSTID_API_KEY=${ACOUSTID_API_KEY:-}
+      # Orígenes del frontend que pueden usar passkeys (separados por comas; el backend siempre vale)
+      - PASSKEY_ORIGINS=${PASSKEY_ORIGINS:-https://mateof.github.io,http://localhost:5173,http://localhost:4173}
+      # Copias de seguridad automáticas de userdata/ (0 = desactivadas) y cuántas conservar
+      - BACKUP_INTERVAL_HOURS=${BACKUP_INTERVAL_HOURS:-24}
+      - BACKUP_KEEP=${BACKUP_KEEP:-7}
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
+    # Necesario para «Reiniciar» desde la app (actualizar yt-dlp, aplicar restauraciones)
     restart: unless-stopped

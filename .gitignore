@@ -83,3 +83,6 @@ static/
 userdata/*.bak
 userdata/users/
 userdata/app.db*
+userdata/backups/
+userdata/_pylib/
+userdata/restore-pending.zip*
