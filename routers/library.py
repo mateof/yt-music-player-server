@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from security import validate_video_id
 from services import jobs
+from services import youtube_music as yt
 from services.youtube_music import (
     add_song_to_playlist,
     create_playlist,
@@ -40,6 +41,18 @@ class CreatePlaylistRequest(BaseModel):
     title: str = Field(..., max_length=150)
     description: str = Field("", max_length=5000)
     privacy: Literal["PRIVATE", "PUBLIC", "UNLISTED"] = "PRIVATE"
+    videoIds: Optional[List[str]] = Field(None, max_length=5000)
+
+
+class EditPlaylistRequest(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=150)
+    description: Optional[str] = Field(None, max_length=5000)
+    privacy: Optional[Literal["PRIVATE", "PUBLIC", "UNLISTED"]] = None
+
+
+class MoveRequest(BaseModel):
+    setVideoId: str = Field(..., min_length=1)
+    beforeSetVideoId: Optional[str] = None
 
 
 class AddSongRequest(BaseModel):
@@ -100,8 +113,38 @@ def create_new_playlist(request: CreatePlaylistRequest):
     title = request.title.strip()
     if not title:
         raise HTTPException(status_code=400, detail="El título de la playlist es requerido")
-    result = create_playlist(title=title, description=request.description, privacy=request.privacy)
+    if request.videoIds:
+        for vid in request.videoIds:
+            validate_video_id(vid)
+        result = yt.create_playlist_with_items(title, request.description, request.privacy, request.videoIds)
+    else:
+        result = create_playlist(title=title, description=request.description, privacy=request.privacy)
     return {"success": True, "message": f"Playlist '{title}' creada correctamente", "playlist": result}
+
+
+@router.patch("/playlist/{playlist_id}")
+def edit_user_playlist(playlist_id: str, request: EditPlaylistRequest):
+    changes = request.model_dump(exclude_none=True)
+    if not changes:
+        raise HTTPException(status_code=400, detail="Nada que cambiar")
+    result = yt.edit_playlist(playlist_id, **changes)
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail="YouTube Music rechazó el cambio")
+    return result
+
+
+@router.post("/playlist/{playlist_id}/move")
+def move_song(playlist_id: str, request: MoveRequest):
+    result = yt.move_playlist_item(playlist_id, request.setVideoId, request.beforeSetVideoId)
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail="No se pudo mover la canción")
+    return result
+
+
+@router.get("/history")
+def library_history():
+    """Historial de reproducción de YouTube Music (requiere autenticación)."""
+    return {"tracks": yt.get_history()}
 
 
 @router.post("/playlist/{playlist_id}/add")

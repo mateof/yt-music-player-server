@@ -14,6 +14,11 @@ services:
       # Token para proteger la API (recomendado si el puerto es accesible desde la red)
       - API_TOKEN=${API_TOKEN:-}
       # Usuario/grupo propietario de los volÃºmenes
+      # Contraseña Subsonic fija para el admin (opcional; si no, se genera una)
+      - SUBSONIC_PASSWORD=${SUBSONIC_PASSWORD:-}
+      # Scrobbling a Last.fm (crea una API key en https://www.last.fm/api/account/create)
+      - LASTFM_API_KEY=${LASTFM_API_KEY:-}
+      - LASTFM_API_SECRET=${LASTFM_API_SECRET:-}
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
     restart: unless-stopped

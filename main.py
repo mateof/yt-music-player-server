@@ -1,4 +1,5 @@
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
@@ -7,7 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import config
-from routers import auth, cache, jobs, library, local, podcasts, search, stream
+from routers import admin, auth, cache, jobs, library, local, me, podcasts, search, stream, subsonic
 from security import require_api_key
 from services.cache import cleanup_cache
 from services.downloader import TMP_DIR, ytdlp_version
@@ -27,10 +28,21 @@ async def lifespan(app: FastAPI):
 
     shutil.rmtree(TMP_DIR, ignore_errors=True)
     result = cleanup_cache()
+    from services import jobs as jobs_service
+    from services import schedules
+
+    resumed = jobs_service.resume_pending()
+    if resumed:
+        logger.info("Reanudadas %d descargas pendientes", resumed)
+    if os.getenv("DISABLE_SCHEDULER", "") != "1":
+        schedules.start()
     logger.info("%s %s | yt-dlp %s | API_TOKEN %s", __app_name__, __version__, ytdlp_version(),
                 "activado" if config.API_TOKEN else "desactivado")
     logger.info("Caché: %s archivos eliminados, %s liberados", result["deleted"], result["freed_formatted"])
     yield
+    from services import schedules as _schedules
+
+    _schedules.stop()
 
 
 app = FastAPI(
@@ -78,6 +90,7 @@ def _info() -> dict:
         "version": __version__,
         "ytdlp_version": ytdlp_version(),
         "auth_required": bool(config.API_TOKEN),
+        "multi_user": bool(config.API_TOKEN),
     }
 
 
@@ -88,8 +101,11 @@ def health():
 
 
 protected = [Depends(require_api_key)]
-for r in (search, stream, auth, library, local, podcasts, cache, jobs):
+for r in (search, stream, auth, library, local, podcasts, cache, jobs, me, admin):
     app.include_router(r.router, dependencies=protected)
+app.include_router(subsonic.info_router, dependencies=protected)
+# /rest/* usa la autenticación propia de Subsonic (u/p, u/t/s o apiKey)
+app.include_router(subsonic.router)
 
 
 if (config.STATIC_DIR / "index.html").exists():

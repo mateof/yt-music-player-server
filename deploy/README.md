@@ -24,6 +24,13 @@ Deploy YouTube Music API using Docker and the image published in GitHub Containe
 | `API_TOKEN` | Protects the API. Without it anyone who reaches the port can use your YouTube Music session. |
 | `PUID` / `PGID` | Owner of `data/` and `userdata/` (default `1000`). On Synology use the UID/GID of your user (`id` over SSH). |
 | `LOG_LEVEL` | `INFO` by default. |
+| `SUBSONIC_PASSWORD` | Optional fixed Subsonic password for `admin` (Symfonium, Feishin, DSub…). |
+| `LASTFM_API_KEY` / `LASTFM_API_SECRET` | Optional, enables Last.fm scrobbling. |
+
+### Users, schedules and notifications
+
+Create users, sync schedules and ntfy/Telegram notifications from the frontend (admin).
+Everything is stored in `userdata/app.db`: back up the `userdata/` folder.
 
 ### Volumes
 

@@ -1,0 +1,70 @@
+"""Segmentos de SponsorBlock (partes no musicales, patrocinios…)."""
+
+import logging
+import threading
+import time
+
+import httpx
+
+import db
+
+logger = logging.getLogger(__name__)
+
+API = "https://sponsor.ajay.app/api/skipSegments"
+ALLOWED = {"music_offtopic", "sponsor", "selfpromo", "intro", "outro", "interaction", "preview", "filler"}
+TTL = 24 * 3600
+
+_cache: dict[tuple[str, tuple[str, ...]], tuple[float, list[dict]]] = {}
+_lock = threading.Lock()
+
+SERVER_KEY = "server"
+SERVER_DEFAULTS = {"sponsorblock_downloads": True, "default_country": "ZZ"}
+
+
+def server_settings() -> dict:
+    stored = db.get_setting(SERVER_KEY, {}) or {}
+    return {**SERVER_DEFAULTS, **{k: v for k, v in stored.items() if k in SERVER_DEFAULTS}}
+
+
+def save_server_settings(changes: dict) -> dict:
+    current = server_settings()
+    if changes.get("sponsorblock_downloads") is not None:
+        current["sponsorblock_downloads"] = bool(changes["sponsorblock_downloads"])
+    if changes.get("default_country"):
+        code = str(changes["default_country"]).upper()[:2]
+        if not code.isalpha():
+            raise ValueError("default_country debe ser un código de país de 2 letras")
+        current["default_country"] = code
+    db.set_setting(SERVER_KEY, current)
+    return current
+
+
+def get_segments(video_id: str, categories: list[str] | None = None) -> list[dict]:
+    cats = tuple(sorted(c for c in (categories or ["music_offtopic"]) if c in ALLOWED)) or ("music_offtopic",)
+    key = (video_id, cats)
+    now = time.time()
+    with _lock:
+        hit = _cache.get(key)
+        if hit and now - hit[0] < TTL:
+            return hit[1]
+    segments: list[dict] = []
+    try:
+        params = [("videoID", video_id)] + [("category", c) for c in cats]
+        r = httpx.get(API, params=params, timeout=5)
+        if r.status_code == 200:
+            for s in r.json():
+                start, end = s.get("segment", [None, None])
+                if start is not None and end is not None and end > start:
+                    segments.append({"start": float(start), "end": float(end), "category": s.get("category")})
+        elif r.status_code != 404:  # 404 = sin segmentos
+            logger.info("SponsorBlock respondió %s", r.status_code)
+    except Exception as e:
+        logger.info("SponsorBlock no disponible: %s", type(e).__name__)
+        return []  # no cachear errores
+    with _lock:
+        _cache[key] = (now, segments)
+        if len(_cache) > 2000:
+            for k, (ts, _) in list(_cache.items()):
+                if now - ts > TTL:
+                    _cache.pop(k, None)
+    return segments

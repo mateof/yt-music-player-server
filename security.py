@@ -1,25 +1,37 @@
 """Utilidades de seguridad: token de API, rutas seguras y cabeceras de descarga."""
 
-import hmac
 import re
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
 
-import config
-
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
-def require_api_key(request: Request) -> None:
-    """Dependencia global: exige X-API-Key o ?api_key= si API_TOKEN está definido."""
-    token = config.API_TOKEN
-    if not token:
-        return
+async def require_api_key(request: Request):
+    """Dependencia global: identifica al usuario por X-API-Key o ?api_key=.
+
+    Es async para que el usuario (contextvar) se propague a los endpoints
+    síncronos que FastAPI ejecuta en el threadpool.
+    """
+    from services import users
+
     provided = request.headers.get("x-api-key") or request.query_params.get("api_key") or ""
-    if not hmac.compare_digest(provided.encode(), token.encode()):
+    user = users.resolve_token(provided)
+    if user is None:
         raise HTTPException(status_code=401, detail="API key inválida o ausente")
+    request.state.user = user
+    users.set_current_user(user)
+    return user
+
+
+def require_admin(request: Request) -> None:
+    from services import users
+
+    user = getattr(request.state, "user", None) or users.current_user()
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Se requieren permisos de administrador")
 
 
 def validate_video_id(video_id: str) -> str:

@@ -1,4 +1,8 @@
-"""Descargas de playlists al servidor en segundo plano, con progreso y cancelación."""
+"""Descargas al servidor en segundo plano: progreso, cancelación y persistencia.
+
+Los trabajos se guardan en SQLite; al arrancar se reanudan los que quedaron
+en cola o a medias (las pistas ya descargadas se saltan por el manifiesto).
+"""
 
 import json
 import logging
@@ -10,19 +14,22 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+import db
 from config import AUDIO_EXTENSIONS, DATA_DIR
 from services.downloader import cleanup_temp, download_as_mp3, sanitize_filename
 
 logger = logging.getLogger(__name__)
 
 MANIFEST = ".tracks.json"
-MAX_JOBS_KEPT = 50
+MAX_JOBS_KEPT = 100
 
 # Una descarga a la vez: yt-dlp + ffmpeg son pesados y YouTube limita por IP.
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="download-job")
 _jobs: dict[str, "Job"] = {}
+_tracks: dict[str, list["Track"]] = {}
 _cancel: dict[str, threading.Event] = {}
 _lock = threading.Lock()
+_loaded = False
 
 
 @dataclass
@@ -48,6 +55,8 @@ class Job:
     errors: list[dict] = field(default_factory=list)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     finished_at: str | None = None
+    user: str | None = None
+    source: dict = field(default_factory=lambda: {"type": "manual"})
 
 
 def _now() -> str:
@@ -61,12 +70,18 @@ def sanitize_folder_name(name: str) -> str:
     return name or "playlist"
 
 
-def _load_manifest(folder: Path) -> dict[str, str]:
+# ---------- manifiesto ----------
+
+
+def load_manifest(folder: Path) -> dict[str, str]:
     try:
         data = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+_load_manifest = load_manifest  # compatibilidad
 
 
 def _save_manifest(folder: Path, manifest: dict[str, str]) -> None:
@@ -88,17 +103,82 @@ def _legacy_exists(folder: Path, track: Track) -> str | None:
     return None
 
 
+# ---------- persistencia ----------
+
+
+def _persist(job: Job) -> None:
+    try:
+        db.execute(
+            "INSERT INTO jobs(id, data, tracks, created_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            (job.id, json.dumps(asdict(job), ensure_ascii=False),
+             json.dumps([asdict(t) for t in _tracks.get(job.id, [])], ensure_ascii=False), job.created_at),
+        )
+    except Exception:
+        logger.exception("No se pudo guardar el job %s", job.id)
+
+
+def _load_from_db() -> None:
+    global _loaded
+    with _lock:
+        if _loaded:
+            return
+        _loaded = True
+        rows = db.query("SELECT data, tracks FROM jobs ORDER BY created_at DESC LIMIT ?", (MAX_JOBS_KEPT,))
+        for row in rows:
+            try:
+                data = json.loads(row["data"])
+                job = Job(**{k: v for k, v in data.items() if k in Job.__dataclass_fields__})
+                _jobs[job.id] = job
+                _tracks[job.id] = [Track(**t) for t in json.loads(row["tracks"])]
+                _cancel[job.id] = threading.Event()
+            except (ValueError, TypeError):
+                continue
+
+
+def resume_pending() -> int:
+    """Reanuda los trabajos interrumpidos por un reinicio. Devuelve cuántos."""
+    _load_from_db()
+    pending = sorted(
+        (j for j in _jobs.values() if j.status in ("queued", "running")), key=lambda j: j.created_at
+    )
+    for job in pending:
+        logger.info("Reanudando descarga %s (%s)", job.id, job.playlist_name)
+        job.status = "queued"
+        job.current = None
+        # Se recorre otra vez la lista entera; lo ya descargado se salta por el manifiesto
+        job.done = job.success = job.failed = job.skipped = 0
+        job.errors = []
+        _persist(job)
+        _executor.submit(_run, job, _tracks.get(job.id, []))
+    return len(pending)
+
+
+# ---------- ejecución ----------
+
+
+def _store_loudness(video_id: str) -> None:
+    try:
+        from services.youtube_music import get_loudness
+
+        get_loudness(video_id)  # se guarda en track_meta
+    except Exception as e:
+        logger.debug("Loudness de %s no disponible: %s", video_id, e)
+
+
 def _run(job: Job, tracks: list[Track]) -> None:
     cancel = _cancel[job.id]
     if cancel.is_set():
         job.status = "cancelled"
         job.finished_at = _now()
+        _persist(job)
         return
     folder = Path(job.folder)
     job.status = "running"
+    _persist(job)
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        manifest = _load_manifest(folder)
+        manifest = load_manifest(folder)
         for track in tracks:
             if cancel.is_set():
                 job.status = "cancelled"
@@ -128,6 +208,7 @@ def _run(job: Job, tracks: list[Track]) -> None:
                     cleanup_temp(mp3_path)
                 manifest[track.videoId] = dest.name
                 _save_manifest(folder, manifest)
+                _store_loudness(track.videoId)
                 job.success += 1
                 logger.info("Job %s: guardado %s", job.id, dest.name)
             except Exception as e:
@@ -136,6 +217,7 @@ def _run(job: Job, tracks: list[Track]) -> None:
                 job.errors.append({"track": track.title, "videoId": track.videoId, "error": str(e)[:300]})
             finally:
                 job.done += 1
+                _persist(job)
         else:
             job.status = "completed" if job.failed < job.total or job.total == 0 else "failed"
     except Exception as e:  # error inesperado (disco lleno, permisos…)
@@ -145,19 +227,48 @@ def _run(job: Job, tracks: list[Track]) -> None:
     finally:
         job.current = None
         job.finished_at = _now()
+        _persist(job)
+        _after_finish(job)
+
+
+def _after_finish(job: Job) -> None:
+    if job.source.get("type") == "schedule":
+        from services import schedules
+
+        schedules.record_result(job)
+    if job.success or job.failed:
+        from services import notify
+
+        notify.send_event(
+            "job_finished",
+            f"Descarga {'completada' if job.status == 'completed' else job.status}: {job.playlist_name}",
+            f"{job.success} nuevas, {job.skipped} ya existían, {job.failed} fallidas.",
+        )
 
 
 def _trim() -> None:
-    finished = [j for j in _jobs.values() if j.finished_at]
     if len(_jobs) <= MAX_JOBS_KEPT:
         return
-    for j in sorted(finished, key=lambda j: j.created_at)[: len(_jobs) - MAX_JOBS_KEPT]:
+    finished = sorted((j for j in _jobs.values() if j.finished_at), key=lambda j: j.created_at)
+    for j in finished[: len(_jobs) - MAX_JOBS_KEPT]:
         _jobs.pop(j.id, None)
+        _tracks.pop(j.id, None)
         _cancel.pop(j.id, None)
+        db.execute("DELETE FROM jobs WHERE id=?", (j.id,))
 
 
-def submit(playlist_name: str, tracks: list[Track], job_type: str = "download") -> Job:
-    # Sin duplicados manteniendo el orden
+def submit(
+    playlist_name: str,
+    tracks: list[Track],
+    job_type: str = "download",
+    source: dict | None = None,
+    user: str | None = None,
+) -> Job:
+    _load_from_db()
+    if user is None:
+        from services.users import current_user
+
+        user = current_user().name
     seen: set[str] = set()
     unique = [t for t in tracks if t.videoId and not (t.videoId in seen or seen.add(t.videoId))]
     folder = DATA_DIR / sanitize_folder_name(playlist_name)
@@ -167,22 +278,34 @@ def submit(playlist_name: str, tracks: list[Track], job_type: str = "download") 
         playlist_name=playlist_name,
         folder=str(folder),
         total=len(unique),
+        user=user,
+        source=source or {"type": "manual"},
     )
     with _lock:
         _jobs[job.id] = job
+        _tracks[job.id] = unique
         _cancel[job.id] = threading.Event()
         _trim()
+    _persist(job)
     _executor.submit(_run, job, unique)
     return job
 
 
+def _public(job: Job) -> dict:
+    data = asdict(job)
+    data["folder"] = Path(job.folder).name
+    return data
+
+
 def get(job_id: str) -> dict | None:
+    _load_from_db()
     job = _jobs.get(job_id)
-    return asdict(job) if job else None
+    return _public(job) if job else None
 
 
 def list_jobs() -> list[dict]:
-    return [asdict(j) for j in sorted(_jobs.values(), key=lambda j: j.created_at, reverse=True)]
+    _load_from_db()
+    return [_public(j) for j in sorted(_jobs.values(), key=lambda j: j.created_at, reverse=True)]
 
 
 def cancel(job_id: str) -> bool:
@@ -191,11 +314,21 @@ def cancel(job_id: str) -> bool:
         return False
     _cancel[job_id].set()
     if job.status == "queued":
-        # Aún no empezó: se marcará al arrancar, pero lo reflejamos ya
         job.status = "cancelled"
+        _persist(job)
     return True
 
 
 def known_video_ids(folder_name: str) -> set[str]:
     folder = DATA_DIR / sanitize_folder_name(folder_name)
-    return set(_load_manifest(folder)) if folder.exists() else set()
+    return set(load_manifest(folder)) if folder.exists() else set()
+
+
+def reset_state() -> None:
+    """Sólo para tests."""
+    global _loaded
+    with _lock:
+        _jobs.clear()
+        _tracks.clear()
+        _cancel.clear()
+        _loaded = False

@@ -13,6 +13,17 @@ Backend API to interact with YouTube Music. Search songs, stream audio, manage p
 - Background playlist downloads to the server with progress, cancellation and incremental sync
 - Local file management (stream, download, ZIP, delete)
 - Optional API token to protect the server
+- **Multi-user**: each user has their own token, YouTube Music credentials, history, playback positions and scrobbling
+- **Subsonic / OpenSubsonic API** (`/rest`) for the downloaded library: use Symfonium, Feishin, DSub, Substreamer, Amperfy…
+- **Scheduled sync** of playlists and podcasts (only new tracks/episodes) with **ntfy / Telegram notifications**
+- Periodic check of YouTube Music cookies with a warning when they expire
+- Persistent background downloads (resumed after a restart)
+- Explore (new releases, trending, moods & genres), charts by country, unified search with suggestions
+- YouTube Music history, edit/reorder playlists, create a playlist from a list of songs
+- Loudness data for volume normalization, SponsorBlock segments (non-music parts removed from downloads)
+- ID3 tags and cover art for the downloaded library
+- Server-side playback positions, listening history and player state (continue on another device)
+- Scrobbling to ListenBrainz and Last.fm
 
 ## Requirements
 
@@ -53,7 +64,10 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `API_TOKEN` | *(empty)* | If set, every `/api/*` route except `/api/health` requires `X-API-Key: <token>` or `?api_key=<token>`. **Recommended whenever the port is reachable from a network.** |
+| `API_TOKEN` | *(empty)* | If set, every `/api/*` route except `/api/health` requires `X-API-Key: <token>` or `?api_key=<token>`. It is the token of the `admin` user and is required to create more users. **Recommended whenever the port is reachable from a network.** |
+| `SUBSONIC_PASSWORD` | *(generated)* | Fixed Subsonic password for `admin`. Otherwise each user gets a generated one (see *Settings → Subsonic* in the frontend). |
+| `LASTFM_API_KEY` / `LASTFM_API_SECRET` | *(empty)* | Enables Last.fm scrobbling ([create an API account](https://www.last.fm/api/account/create)). ListenBrainz only needs the user token. |
+| `DISABLE_SCHEDULER` | *(empty)* | `1` disables scheduled syncs and the periodic cookie check. |
 | `DATA_DIR` | `./data` | Downloaded music and cache |
 | `USERDATA_DIR` | `./userdata` | YouTube Music credentials (`browser.json`) |
 | `STATIC_DIR` | `./static` | If it contains an `index.html` (a frontend build made with `--base=./`), it is served at `/` |
@@ -70,6 +84,22 @@ Credentials are stored in `userdata/browser.json` and never written to the logs.
 
 If the frontend is served over HTTPS (e.g. GitHub Pages) the browser blocks calls to an `http://` backend.
 Put the backend behind a reverse proxy with TLS (Caddy, Traefik, Nginx Proxy Manager, Synology reverse proxy, Cloudflare Tunnel…).
+
+### Users
+
+With `API_TOKEN` set, the admin can create users from the frontend (*Users*) or with `POST /api/users`.
+The new user's token is shown once. Each user logs in to their own YouTube Music account.
+Downloads, cache and schedules are shared; schedules, notifications and users are managed by admins.
+
+### Subsonic apps
+
+Point the app to `http(s)://<server>:8000` with the username and the Subsonic password shown in the frontend
+(*Settings → Music apps*). Token auth (`t`+`s`), plain/`enc:` passwords and OpenSubsonic `apiKey` are supported.
+Each folder of `data/` is exposed as a playlist; artists and albums come from the ID3 tags.
+
+### Data
+
+SQLite database at `USERDATA_DIR/app.db` (users, history, positions, jobs, schedules, settings).
 
 ## API documentation
 
@@ -93,6 +123,13 @@ Put the backend behind a reverse proxy with TLS (Caddy, Traefik, Nginx Proxy Man
 | `POST /api/library/download-playlist` · `POST /api/library/playlist/{id}/sync` | Background download / incremental sync (202 + `job_id`) |
 | `GET /api/jobs` · `GET /api/jobs/{id}` · `DELETE /api/jobs/{id}` | Download progress / cancel |
 | `GET /api/local/playlists` | Downloaded playlists |
+| `GET /api/explore` · `GET /api/charts?country=` | Explore and charts |
+| `GET /api/search/all?q=` · `GET /api/search/suggestions?q=` | Unified search / suggestions |
+| `GET /api/song/{videoId}/loudness` · `GET /api/segments/{videoId}` | Loudness / SponsorBlock |
+| `GET /api/me` · `/api/me/history` · `/api/me/positions` · `/api/me/state` | Current user data |
+| `/api/me/scrobbling` · `POST /api/me/scrobble` | Scrobbling |
+| `/api/users` · `/api/schedules` · `/api/settings/notifications` | Administration |
+| `/rest/*` | Subsonic / OpenSubsonic API |
 
 ## Development
 

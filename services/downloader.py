@@ -125,12 +125,26 @@ def download_audio_to(video_id: str, dest_dir: Path) -> Path:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def download_as_mp3(video_id: str) -> tuple[str, str]:
+def _sponsorblock_enabled() -> bool:
+    try:
+        from services.sponsorblock import server_settings
+
+        return bool(server_settings()["sponsorblock_downloads"])
+    except Exception:
+        return False
+
+
+def download_as_mp3(video_id: str, sponsorblock: bool | None = None) -> tuple[str, str]:
     """Descarga y convierte a MP3 320 kbps con etiquetas ID3 y carátula.
+
+    Si `sponsorblock` (por defecto, el ajuste del servidor) elimina las partes
+    no musicales (categoría music_offtopic de SponsorBlock).
 
     Devuelve (ruta_temporal, nombre_sugerido). El llamador debe borrar el
     directorio padre de la ruta cuando termine.
     """
+    if sponsorblock is None:
+        sponsorblock = _sponsorblock_enabled()
     temp_dir = _tmp_dir()
     opts = {
         **_BASE_OPTS,
@@ -148,7 +162,15 @@ def download_as_mp3(video_id: str) -> tuple[str, str]:
                     (MetadataParserPP.interpretter, "", "(?P<meta_synopsis>)"),
                 ],
             },
+            *(
+                [{"key": "SponsorBlock", "categories": ["music_offtopic"], "when": "after_filter"}]
+                if sponsorblock else []
+            ),
             {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"},
+            *(
+                [{"key": "ModifyChapters", "remove_sponsor_segments": ["music_offtopic"]}]
+                if sponsorblock else []
+            ),
             {"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"},
             {"key": "FFmpegMetadata", "add_metadata": True},
             {"key": "EmbedThumbnail", "already_have_thumbnail": False},
