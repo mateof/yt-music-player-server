@@ -358,7 +358,9 @@ def test_subsonic_podcasts(client, monkeypatch):
                               "date": "Jan 15, 2024" if n == 1 else "Mar 2, 2024", "thumbnail": None}]}
 
     monkeypatch.setattr(ytm, "get_podcast_details", details)
-    subsonic._meta_mem.clear()
+    from services import episode_meta
+
+    episode_meta._mem.clear()
 
     class FakeYT:
         def get_song(self, vid):

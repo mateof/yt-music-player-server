@@ -48,7 +48,9 @@ def podcasts(q: str = Query(..., min_length=1, max_length=200)):
 
 @router.get("/podcast/{podcast_id}")
 def podcast_detail(podcast_id: str):
-    return get_podcast_details(podcast_id)
+    from routers.podcasts import with_episode_meta
+
+    return with_episode_meta(get_podcast_details(podcast_id))
 
 
 @router.get("/episodes")

@@ -678,3 +678,57 @@ def test_recognize_key_from_settings(client, monkeypatch):
     assert recognize.api_key() == "envkey123" and recognize.key_settings()["from_env"]
     monkeypatch.setattr(config, "ACOUSTID_API_KEY", "")
     assert c.put("/api/settings/recognize", json={"api_key": ""}, headers=ADMIN).json()["configured"] is False
+
+
+def test_podcast_episode_meta(client, monkeypatch):
+    c, _ = client
+    from services import episode_meta
+    from services import youtube_music as ytm
+
+    episode_meta._mem.clear()
+
+    class FakeYT:
+        def get_song(self, vid):
+            return {"microformat": {"microformatDataRenderer": {"publishDate": "2026-11-25T09:00:16-08:00"}},
+                    "videoDetails": {"lengthSeconds": "4617", "viewCount": "97653"}}
+
+    monkeypatch.setattr(ytm, "_get_ytmusic", lambda require_auth=False: FakeYT())
+    import routers.podcasts as rp
+    import routers.search as rs
+
+    def fake_detail(pid):
+        return {"podcastId": pid, "title": "P", "episodes": [
+            {"videoId": "v0000000001", "title": "E1", "date": "96K views", "duration": "1 hr 16 min", "durationSeconds": 0}]}
+
+    monkeypatch.setattr(rp, "get_podcast_details", fake_detail)
+    monkeypatch.setattr(rs, "get_podcast_details", fake_detail)
+    ep = c.get("/api/podcasts/podcast/MPSPx", headers=ADMIN).json()["episodes"][0]
+    assert ep["publishedAt"] == "2026-11-25T17:00:16Z" and ep["views"] == 97653 and ep["durationSeconds"] == 4617
+    assert ep["date"] is None and ep["viewsText"] == "96K views" and ep["duration"] is None
+    assert c.get("/api/podcast/MPSPx", headers=ADMIN).json()["episodes"][0]["views"] == 97653
+    monkeypatch.setattr(rp, "get_channel_episodes_paginated", lambda cid, cont=None: {
+        "episodes": [{"videoId": "v0000000001", "title": "E1", "date": None}], "continuation": None, "hasMore": False})
+    assert c.get("/api/podcasts/channel/UCx/episodes", headers=ADMIN).json()["episodes"][0]["publishedAt"]
+
+
+def test_new_episodes_playlist(client, monkeypatch):
+    c, _ = client
+    from services import episode_meta
+    from services import youtube_music as ytm
+
+    episode_meta._mem.clear()
+
+    class FakeYT:
+        def get_episodes_playlist(self, pid):
+            return {"title": "New Episodes", "episodes": [
+                {"videoId": "n0000000001", "title": "Nuevo", "date": "2 days ago", "duration": "45 min"}]}
+
+        def get_song(self, vid):
+            return {"microformat": {"microformatDataRenderer": {"publishDate": "2026-11-26T10:00:00+00:00"}},
+                    "videoDetails": {"lengthSeconds": "2700", "viewCount": "10", "author": "Mi podcast"}}
+
+    monkeypatch.setattr(ytm, "get_authenticated_ytmusic", lambda user=None: FakeYT())
+    body = c.get("/api/library/playlist/RDPN", headers=ADMIN).json()
+    t = body["tracks"][0]
+    assert body["title"] == "New Episodes" and t["artist"] == "Mi podcast" and t["type"] == "episode"
+    assert t["publishedAt"] == "2026-11-26T10:00:00Z" and t["durationSeconds"] == 2700
