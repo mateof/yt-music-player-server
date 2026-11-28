@@ -113,6 +113,9 @@ Each folder of `data/` is exposed as a playlist; artists and albums come from th
 If the user has YouTube Music connected, their library playlists and *Liked* songs are listed too (ids `ytpl-…`)
 and play by streaming from YouTube (song ids `yt-<videoId>`, same cache as the web player); a playlist named like a
 downloaded folder gets a ` · YouTube Music` suffix.
+Subscribed podcasts and channels are available through the Subsonic podcast API (`getPodcasts`, `getNewestPodcasts`,
+`getPodcastEpisode`, `downloadPodcastEpisode` pre-caches on the server) and as the *Podcasts y canales* folder; episodes
+are `yt-<videoId>` songs, so apps can stream them or download them for offline listening.
 
 ### Data
 
