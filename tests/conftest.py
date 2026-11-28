@@ -1,0 +1,27 @@
+import importlib
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+
+@pytest.fixture
+def app_env(tmp_path, monkeypatch):
+    """App con DATA_DIR/USERDATA_DIR temporales y token opcional."""
+
+    def _make(token: str = ""):
+        monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("USERDATA_DIR", str(tmp_path / "userdata"))
+        monkeypatch.setenv("STATIC_DIR", str(tmp_path / "static"))
+        monkeypatch.setenv("API_TOKEN", token)
+        for name in list(sys.modules):
+            if name in ("config", "security", "main") or name.startswith(("services", "routers")):
+                del sys.modules[name]
+        main = importlib.import_module("main")
+        from fastapi.testclient import TestClient
+
+        return TestClient(main.app), tmp_path / "data"
+
+    return _make

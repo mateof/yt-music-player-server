@@ -4,75 +4,108 @@ Backend API to interact with YouTube Music. Search songs, stream audio, manage p
 
 ## Features
 
-- Search songs, podcasts, and episodes
-- Stream audio from YouTube Music
-- Download songs as MP3 (320kbps)
-- Access user library (playlists, liked songs)
-- Create and manage playlists
-- Subscribe to podcasts and channels
-- Local file management for downloaded content
-- Audio caching system
+- Search songs, podcasts and episodes; artist and album pages; radio (similar songs); lyrics (synced when available)
+- Fast audio streaming with HTTP `Range` support (seek works on every browser, including Safari/iOS)
+- Disk cache with retention days and size limit, plus `prefetch` to prepare the next song of a queue
+- Download songs as MP3 (320 kbps) with ID3 tags (title, artist, album, year) and cover art
+- User library: playlists, liked songs, like/unlike, create/delete playlists, add/remove songs
+- Subscribed podcasts and channels
+- Background playlist downloads to the server with progress, cancellation and incremental sync
+- Local file management (stream, download, ZIP, delete)
+- Optional API token to protect the server
 
 ## Requirements
 
-- Python 3.10+
-- FFmpeg installed on the system
-- Dependencies: FastAPI, ytmusicapi, yt-dlp, uvicorn
+- Python 3.11+
+- FFmpeg
+- A JavaScript runtime for yt-dlp: [Deno](https://deno.com) (recommended) or Node.js — YouTube requires it to resolve its JS challenges
+- Docker image already includes FFmpeg and Deno
 
 ## Quick Start
 
-### Using Docker (Recommended)
+### Docker (recommended)
 
 ```bash
-docker pull ghcr.io/mateof/yt-music-player-server:latest
-docker run -d -p 8000:8000 -v ./userdata:/app/userdata -v ./data:/app/data ghcr.io/mateof/yt-music-player-server:latest
+docker run -d -p 8000:8000 \
+  -e API_TOKEN=change-me \
+  -v ./userdata:/app/userdata -v ./data:/app/data \
+  ghcr.io/mateof/yt-music-player-server:latest
 ```
 
-Or with docker-compose:
+Or with docker compose (see [`deploy/`](deploy/README.md)):
 
 ```bash
 docker compose up -d
 ```
 
-### Manual Installation
+Images are published for `linux/amd64` and `linux/arm64` (Raspberry Pi, ARM NAS).
+Tags: `latest`, `X.Y.Z`, `X.Y`, and `dev-latest` for the `develop` branch.
+`latest` is rebuilt every week to pick up the newest yt-dlp.
+
+### Manual installation
 
 ```bash
 pip install -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-The server will be available at `http://localhost:8000`
-
 ## Configuration
 
-### Authentication
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `API_TOKEN` | *(empty)* | If set, every `/api/*` route except `/api/health` requires `X-API-Key: <token>` or `?api_key=<token>`. **Recommended whenever the port is reachable from a network.** |
+| `DATA_DIR` | `./data` | Downloaded music and cache |
+| `USERDATA_DIR` | `./userdata` | YouTube Music credentials (`browser.json`) |
+| `STATIC_DIR` | `./static` | If it contains an `index.html` (a frontend build made with `--base=./`), it is served at `/` |
+| `LOG_LEVEL` | `INFO` | Python log level |
+| `PUID` / `PGID` | `1000` | (Docker) owner of the volumes; the app runs as this unprivileged user |
 
-To access your YouTube Music library, you need to provide your browser credentials:
+### YouTube Music authentication
 
-1. Open YouTube Music in your browser
-2. Open DevTools (F12) > Network tab
-3. Find a request to `music.youtube.com`
-4. Copy the `Cookie` and `Authorization` headers
-5. Save them in `userdata/browser.json`
+The easiest way is the login dialog of the frontend: paste the cookies of `music.youtube.com`
+(cookie string, raw request headers or an EditThisCookie JSON export).
+Credentials are stored in `userdata/browser.json` and never written to the logs.
 
-See `userdata/browser.json.example` for the expected format.
+### HTTPS / mixed content
 
-## API Documentation
+If the frontend is served over HTTPS (e.g. GitHub Pages) the browser blocks calls to an `http://` backend.
+Put the backend behind a reverse proxy with TLS (Caddy, Traefik, Nginx Proxy Manager, Synology reverse proxy, Cloudflare Tunnel…).
 
-Interactive API documentation is available at:
+## API documentation
+
 - Swagger UI: `http://localhost:8000/docs`
 - ReDoc: `http://localhost:8000/redoc`
 
-### Main Endpoints
+### Main endpoints
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /api/search?q={query}` | Search songs |
-| `GET /api/stream/{video_id}` | Stream audio |
-| `GET /api/download/{video_id}` | Download as MP3 |
-| `GET /api/library/playlists` | Get user playlists |
-| `GET /api/library/liked-songs` | Get liked songs |
-| `GET /api/podcasts/library` | Get subscribed podcasts |
+| `GET /api/health` | Status, versions, whether a token is required (public) |
+| `GET /api/search?q=&type=songs\|podcasts\|episodes` | Search |
+| `GET /api/artist/{channelId}` · `GET /api/album/{browseId}` | Artist / album |
+| `GET /api/radio/{videoId}` · `GET /api/lyrics/{videoId}` | Similar songs / lyrics |
+| `GET /api/stream/{videoId}` | Audio stream (Range) |
+| `POST /api/prefetch/{videoId}` | Warm up a song in the cache |
+| `GET /api/download/{videoId}` | MP3 with tags and cover |
+| `GET /api/library/playlists` · `GET /api/library/liked-songs` | User library |
+| `POST /api/library/rate/{videoId}` | Like / dislike / clear |
+| `DELETE /api/library/playlist/{id}/songs/{videoId}` | Remove a song from a playlist |
+| `POST /api/library/download-playlist` · `POST /api/library/playlist/{id}/sync` | Background download / incremental sync (202 + `job_id`) |
+| `GET /api/jobs` · `GET /api/jobs/{id}` · `DELETE /api/jobs/{id}` | Download progress / cancel |
+| `GET /api/local/playlists` | Downloaded playlists |
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+## Releases
+
+Bump `__version__` in `version.py` in the pull request. When it is merged into `main`, CI runs the tests,
+creates the `vX.Y.Z` tag and GitHub Release, and publishes the multi-arch image.
 
 ## License
 
@@ -80,4 +113,4 @@ This project is licensed under the GNU General Public License v3.0 - see the [LI
 
 ## Related Projects
 
-- [yt-music-player](https://github.com/mateof/yt-music-player) - Frontend web application
+- [yt-music-player](https://github.com/mateof/yt-music-player) - Frontend web application (PWA)
