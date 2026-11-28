@@ -5,7 +5,7 @@ from fastapi.responses import FileResponse
 from starlette.datastructures import UploadFile
 
 from security import content_disposition, require_admin
-from services import backups, status
+from services import activity, backups, status
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
@@ -20,6 +20,12 @@ def _call(fn, *args):
 @router.get("/status")
 def server_status():
     return status.status()
+
+
+@router.get("/activity")
+def ytdlp_activity():
+    """Operaciones de yt-dlp en curso (con progreso) y las últimas terminadas."""
+    return activity.snapshot()
 
 
 @router.post("/ytdlp/update", status_code=202)

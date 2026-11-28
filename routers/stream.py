@@ -14,6 +14,7 @@ from starlette.background import BackgroundTask
 
 from config import content_type_for
 from security import content_disposition, validate_video_id
+from services import activity
 from services.cache import ensure_cached, get_cache_settings, get_cached_path, is_filling
 from services.downloader import (
     cleanup_temp,
@@ -152,6 +153,7 @@ async def stream_audio(video_id: str, request: Request):
 
     range_header = request.headers.get("range")
     upstream = None
+    upstream_error = None
     info = None
     try:
         # Tras esperar a available_at, un 403 puntual se reintenta con la misma URL
@@ -167,6 +169,7 @@ async def stream_audio(video_id: str, request: Request):
     except Exception as e:
         logger.warning("Stream %s: no se pudo abrir el origen (%s)", video_id, e)
         upstream = None
+        upstream_error = e
 
     if upstream is not None and upstream.status_code in (200, 206):
         _fill_cache_background(video_id)
@@ -194,13 +197,13 @@ async def stream_audio(video_id: str, request: Request):
         cached = get_cached_path(video_id)
         if cached:
             return _file_response(cached)
-        raise HTTPException(status_code=502, detail="No se pudo obtener el audio de YouTube")
+        raise _stream_failed(video_id, upstream_error)
 
     if get_cache_settings()["enabled"]:
         path = await run_in_threadpool(ensure_cached, video_id, download_audio_to)
         if path:
             return _file_response(path)
-        raise HTTPException(status_code=502, detail="No se pudo obtener el audio de YouTube")
+        raise _stream_failed(video_id, upstream_error)
 
     import tempfile
 
@@ -213,10 +216,47 @@ async def stream_audio(video_id: str, request: Request):
     except Exception as e:
         cleanup_temp(str(Path(temp_dir) / "x"))
         logger.warning("Stream %s: descarga fallida: %s", video_id, e)
-        raise HTTPException(status_code=502, detail="No se pudo obtener el audio de YouTube")
+        raise _stream_failed(video_id, e)
     response = _file_response(path)
     response.background = BackgroundTask(cleanup_temp, str(path))
     return response
+
+
+def _stream_failed(video_id: str, error: BaseException | None) -> HTTPException:
+    """502 con el motivo (el último fallo de yt-dlp de ese vídeo, si lo hay)."""
+    failure = activity.for_video(video_id)["lastFailure"]
+    if failure is None:
+        activity.record_failure("stream", video_id, error or "No se pudo obtener el audio de YouTube")
+        failure = activity.for_video(video_id)["lastFailure"] or {}
+    return HTTPException(status_code=502, detail={
+        "message": "No se pudo obtener el audio de YouTube",
+        "reason": failure.get("reason") or "other",
+        "error": failure.get("error"),
+    })
+
+
+@router.get("/activity/{video_id}")
+def video_activity(video_id: str):
+    """Si se está descargando y por qué falló la última vez (para explicarlo en la app)."""
+    validate_video_id(video_id)
+    out = activity.for_video(video_id)
+    out["cached"] = bool(get_cached_path(video_id))
+    return out
+
+
+@router.post("/activity/{video_id}/check")
+def check_video(video_id: str):
+    """Prueba la extracción ahora (sin usar la URL guardada) y devuelve el resultado."""
+    validate_video_id(video_id)
+    invalidate_stream_url(video_id)
+    try:
+        info = get_audio_stream_url(video_id)
+    except Exception:
+        failure = activity.for_video(video_id)["lastFailure"] or {}
+        return {"ok": False, "videoId": video_id, "reason": failure.get("reason") or "other",
+                "error": failure.get("error")}
+    return {"ok": True, "videoId": video_id, "title": info.get("title"), "contentType": info.get("contentType"),
+            "duration": info.get("duration"), "cached": bool(get_cached_path(video_id))}
 
 
 @router.post("/prefetch/{video_id}", status_code=202)

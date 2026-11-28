@@ -13,6 +13,7 @@ import yt_dlp
 from yt_dlp.postprocessor.metadataparser import MetadataParserPP
 
 from config import DATA_DIR, content_type_for
+from services import activity
 
 logger = logging.getLogger(__name__)
 
@@ -65,15 +66,20 @@ def get_audio_stream_url(video_id: str) -> dict:
         if cached and now - cached[0] < _STREAM_INFO_TTL:
             return cached[1]
 
-    with yt_dlp.YoutubeDL({**_BASE_OPTS, "format": AUDIO_FORMAT}) as ydl:
-        info = ydl.extract_info(_watch_url(video_id), download=False)
+    with activity.track("extract", video_id) as op:
+        with yt_dlp.YoutubeDL({**_BASE_OPTS, "format": AUDIO_FORMAT}) as ydl:
+            info = ydl.extract_info(_watch_url(video_id), download=False)
+        op.title = info.get("title") or op.title
 
-    fmt = info
-    if info.get("requested_formats"):
-        fmt = info["requested_formats"][0]
-    url = fmt.get("url")
-    if not url:
-        raise RuntimeError("No se encontró ningún formato de audio")
+        fmt = info
+        if info.get("requested_formats"):
+            fmt = info["requested_formats"][0]
+        url = fmt.get("url")
+        if not url:
+            raise RuntimeError("No se encontró ningún formato de audio")
+        op.total = fmt.get("filesize") or fmt.get("filesize_approx")
+        abr = f"{round(fmt['abr'])} kbps" if fmt.get("abr") else None
+        op.detail = " · ".join(str(x) for x in (fmt.get("ext"), fmt.get("acodec"), abr) if x)
 
     ext = fmt.get("ext") or info.get("ext") or "webm"
     result = {
@@ -133,12 +139,14 @@ def download_audio_to(video_id: str, dest_dir: Path) -> Path:
     temp_dir = _tmp_dir()
     with _active_lock:
         _active_downloads[video_id] = temp_dir
+    op = activity.start("download", video_id)
     try:
         opts = {
             **_BASE_OPTS,
             "format": AUDIO_FORMAT,
             "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
             "fixup": "never",
+            "progress_hooks": [activity.progress_hook(op)],
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.extract_info(_watch_url(video_id), download=True)
@@ -150,7 +158,11 @@ def download_audio_to(video_id: str, dest_dir: Path) -> Path:
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / downloaded
         shutil.move(os.path.join(temp_dir, downloaded), dest)
+        activity.finish(op, detail=dest.suffix.lstrip("."))
         return dest
+    except BaseException as e:
+        activity.fail(op, e)
+        raise
     finally:
         with _active_lock:
             if _active_downloads.get(video_id) == temp_dir:
@@ -179,9 +191,12 @@ def download_as_mp3(video_id: str, sponsorblock: bool | None = None) -> tuple[st
     if sponsorblock is None:
         sponsorblock = _sponsorblock_enabled()
     temp_dir = _tmp_dir()
+    op = activity.start("mp3", video_id)
     opts = {
         **_BASE_OPTS,
         "format": "bestaudio/best",
+        "progress_hooks": [activity.progress_hook(op)],
+        "postprocessor_hooks": [activity.postprocessor_hook(op)],
         "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
         "writethumbnail": True,
         "postprocessors": [
@@ -216,14 +231,18 @@ def download_as_mp3(video_id: str, sponsorblock: bool | None = None) -> tuple[st
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(_watch_url(video_id), download=True)
-    except Exception:
+    except BaseException as e:
+        activity.fail(op, e)
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
 
     mp3 = next((f for f in os.listdir(temp_dir) if f.endswith(".mp3")), None)
     if not mp3:
         shutil.rmtree(temp_dir, ignore_errors=True)
-        raise RuntimeError("No se pudo convertir a MP3. Comprueba que ffmpeg está instalado.")
+        error = RuntimeError("No se pudo convertir a MP3. Comprueba que ffmpeg está instalado.")
+        activity.fail(op, error)
+        raise error
+    activity.finish(op, detail="mp3 320 kbps")
 
     title = info.get("title") or video_id
     artist = info.get("artist") or info.get("creator") or ""
