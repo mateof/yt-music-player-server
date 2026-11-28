@@ -4,6 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Query
 
+from services import episode_meta
 from services.youtube_music import (
     get_channel_episodes_paginated,
     get_channel_info,
@@ -34,9 +35,15 @@ def get_channel(channel_id: str):
 
 @router.get("/channel/{channel_id}/episodes")
 def get_channel_episodes(channel_id: str, continuation: Optional[str] = Query(None)):
-    return get_channel_episodes_paginated(channel_id, continuation)
+    data = get_channel_episodes_paginated(channel_id, continuation)
+    return {**data, "episodes": episode_meta.enrich_all(data.get("episodes") or [], wait=30)}
 
 
 @router.get("/podcast/{podcast_id}")
 def get_podcast(podcast_id: str):
-    return get_podcast_details(podcast_id)
+    return with_episode_meta(get_podcast_details(podcast_id))
+
+
+def with_episode_meta(detail: dict) -> dict:
+    """Fecha, duración exacta y visualizaciones de los episodios (las 20 primeras al momento)."""
+    return {**detail, "episodes": episode_meta.enrich_all(detail.get("episodes") or [], wait=20)}

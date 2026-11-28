@@ -34,7 +34,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 import config
 import db
 from config import content_type_for
-from services import local_library
+from services import episode_meta, local_library
 from services.local_library import LocalTrack
 from services.users import DEFAULT_USER, User, auth_mode, current_user, get_user_by_name, set_current_user
 from version import __version__
@@ -465,6 +465,8 @@ def _yt_playlist(playlist_id: str) -> tuple[dict, list[dict]]:
         logger.info("Subsonic: playlist %s de YouTube Music: %s", playlist_id, e)
         raise SubsonicError(70, "Playlist no encontrada")
     tracks = [t for t in data.get("tracks") or [] if t.get("videoId")]
+    if playlist_id == "RDPN":
+        tracks = episode_meta.enrich_all(tracks, wait=30)
     for t in tracks:
         _remember_song(t)
     if data.get("thumbnail"):
@@ -604,90 +606,10 @@ def _show_url(show_id: str) -> str:
     return f"https://www.youtube.com/channel/{show_id}" if show_id.startswith("UC") else f"https://music.youtube.com/browse/{show_id}"
 
 
-# ---------- fecha y duración exactas de los episodios ----------
-# La lista de episodios de YouTube Music no trae fecha (en su lugar, las visualizaciones) y la
-# duración viene en texto. get_song sí las da, pero cuesta ~1 s por episodio: se guardan en la
-# base de datos (no cambian), se piden en el momento solo las que hacen falta para la pantalla
-# y el resto se completa en segundo plano.
+# ---------- fecha y duración exactas de los episodios (services/episode_meta) ----------
 
-META_SCOPE = "episode_meta"
-META_RETRY = 24 * 3600
-_META_SYNC_WORKERS = 8
-_meta_mem: dict[str, dict] = {}
-_meta_pending: set[str] = set()
-_meta_bg = ThreadPoolExecutor(max_workers=3, thread_name_prefix="episode-meta")
-
-
-def _iso_utc(text: str | None) -> str | None:
-    if not text:
-        return None
-    try:
-        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return _publish_date(text)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-
-
-def _cached_meta(video_id: str) -> dict | None:
-    meta = _meta_mem.get(video_id)
-    if meta is None:
-        meta = db.get_setting(video_id, None, scope=META_SCOPE)
-        if meta is not None:
-            _meta_mem[video_id] = meta
-    if meta and meta.get("failed") and time.time() - meta["failed"] > META_RETRY:
-        return None
-    return meta
-
-
-def _fetch_meta(video_id: str) -> dict:
-    from services import youtube_music as ytm
-
-    try:
-        song = ytm._get_ytmusic().get_song(video_id)
-        micro = (song.get("microformat") or {}).get("microformatDataRenderer") or {}
-        details = song.get("videoDetails") or {}
-        meta = {
-            "date": _iso_utc(micro.get("publishDate") or micro.get("uploadDate")),
-            "seconds": int(details.get("lengthSeconds") or 0) or None,
-            "views": int(details.get("viewCount") or 0) or None,
-        }
-        if not meta["date"] and not meta["seconds"]:
-            meta = {"failed": time.time()}
-    except Exception as e:
-        logger.info("Subsonic: sin metadatos de %s: %s", video_id, e)
-        meta = {"failed": time.time()}
-    _meta_mem[video_id] = meta
-    try:
-        db.set_setting(video_id, meta, scope=META_SCOPE)
-    except Exception:
-        pass
-    return meta
-
-
-def _fetch_meta_bg(video_id: str) -> None:
-    try:
-        _fetch_meta(video_id)
-    finally:
-        with _yt_lock:
-            _meta_pending.discard(video_id)
-
-
-def _ensure_meta(video_ids: list[str], wait: int = 0) -> None:
-    """Pide los metadatos que falten: los `wait` primeros ahora (en paralelo), el resto en 2.º plano."""
-    missing = [v for v in dict.fromkeys(video_ids) if v and _cached_meta(v) is None]
-    if not missing:
-        return
-    now_ids, later = missing[:wait], missing[wait:]
-    if now_ids:
-        with ThreadPoolExecutor(max_workers=_META_SYNC_WORKERS) as pool:
-            list(pool.map(_fetch_meta, now_ids))
-    with _yt_lock:
-        queue = [v for v in later if v not in _meta_pending]
-        _meta_pending.update(queue)
-    for v in queue:
-        _meta_bg.submit(_fetch_meta_bg, v)
+_cached_meta = episode_meta.cached
+_ensure_meta = episode_meta.ensure
 
 
 def _episode_ids(detail: dict | None, limit: int | None = None) -> list[str]:

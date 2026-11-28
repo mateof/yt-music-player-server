@@ -76,7 +76,13 @@ def library_liked_songs(limit: int = Query(5000, ge=1, le=10000)):
 @router.get("/playlist/{playlist_id}")
 def library_playlist(playlist_id: str, limit: int = Query(5000, ge=1, le=10000)):
     """Detalle de playlist. Las públicas funcionan sin autenticación."""
-    return get_playlist(playlist_id, limit=limit)
+    data = get_playlist(playlist_id, limit=limit)
+    if playlist_id == "RDPN":
+        # «New Episodes»: fecha, duración y podcast de cada episodio
+        from services import episode_meta
+
+        data = {**data, "tracks": episode_meta.enrich_all(data.get("tracks") or [], wait=30)}
+    return data
 
 
 @router.post("/download-playlist", status_code=202)

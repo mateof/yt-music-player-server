@@ -251,9 +251,29 @@ def get_liked_songs(limit: int = 5000) -> dict:
     }
 
 
+NEW_EPISODES_ID = "RDPN"
+
+
+def get_new_episodes(playlist_id: str = NEW_EPISODES_ID) -> dict:
+    """«New Episodes»: lista automática de episodios nuevos de tus podcasts (no es una playlist normal)."""
+    data = _get_ytmusic(require_auth=True).get_episodes_playlist(playlist_id)
+    episodes = [e for e in data.get("episodes") or [] if e.get("videoId")]
+    return {
+        "playlistId": playlist_id,
+        "title": data.get("title") or "New Episodes",
+        "description": data.get("description") or "",
+        "trackCount": len(episodes),
+        "thumbnail": _thumb(data),
+        # El podcast de cada episodio no viene aquí: lo completa services/episode_meta (author)
+        "tracks": [_format_podcast_episode(e, "") for e in episodes],
+    }
+
+
 def get_playlist(playlist_id: str, limit: int = 5000) -> dict:
     if playlist_id == "LM":
         return get_liked_songs(limit=limit)
+    if playlist_id == NEW_EPISODES_ID:
+        return get_new_episodes(playlist_id)
     playlist = _get_ytmusic().get_playlist(playlist_id, limit=limit)
     tracks = [t for t in playlist.get("tracks") or [] if t.get("videoId")]
     return {
