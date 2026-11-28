@@ -1,120 +1,102 @@
-import json
+import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-from routers import search, stream, auth, library, local, podcasts, cache
+import config
+from routers import auth, cache, jobs, library, local, podcasts, search, stream
+from security import require_api_key
 from services.cache import cleanup_cache
-from version import __version__, __app_name__
+from services.downloader import TMP_DIR, ytdlp_version
+from services.youtube_music import AuthRequiredError
+from version import __app_name__, __version__
 
-# Paths for userdata
-USERDATA_DIR = Path(__file__).parent / "userdata"
-BROWSER_JSON = USERDATA_DIR / "browser.json"
-BROWSER_JSON_EXAMPLE = USERDATA_DIR / "browser.json.example"
-
-
-def init_browser_json():
-    """Initialize browser.json from example if it doesn't exist."""
-    # Create userdata directory if needed
-    USERDATA_DIR.mkdir(exist_ok=True)
-
-    if BROWSER_JSON.exists():
-        print("[STARTUP] browser.json already exists")
-        return
-
-    if not BROWSER_JSON_EXAMPLE.exists():
-        print("[STARTUP] browser.json.example not found, skipping initialization")
-        return
-
-    try:
-        with open(BROWSER_JSON_EXAMPLE, 'r') as f:
-            config = json.load(f)
-
-        # Remove sensitive fields that need to be filled by user
-        config.pop('cookie', None)
-        config.pop('authorization', None)
-
-        with open(BROWSER_JSON, 'w') as f:
-            json.dump(config, f, indent=4)
-
-        print(f"[STARTUP] Created browser.json from example (without cookie/authorization)")
-    except Exception as e:
-        print(f"[STARTUP] Error creating browser.json: {e}")
+config.setup_logging()
+logger = logging.getLogger("main")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Gestión del ciclo de vida de la aplicación."""
-    # Inicializar browser.json si no existe
-    init_browser_json()
+    config.USERDATA_DIR.mkdir(parents=True, exist_ok=True)
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # Restos de descargas interrumpidas
+    import shutil
 
-    # Limpiar caché expirada
-    print("[STARTUP] Limpiando caché expirada...")
+    shutil.rmtree(TMP_DIR, ignore_errors=True)
     result = cleanup_cache()
-    print(f"[STARTUP] Caché limpiada: {result['deleted']} archivos eliminados, {result['freed_formatted']} liberados")
+    logger.info("%s %s | yt-dlp %s | API_TOKEN %s", __app_name__, __version__, ytdlp_version(),
+                "activado" if config.API_TOKEN else "desactivado")
+    logger.info("Caché: %s archivos eliminados, %s liberados", result["deleted"], result["freed_formatted"])
     yield
-    # Al cerrar: nada por ahora
 
 
 app = FastAPI(
     title=__app_name__,
-    description="API para buscar y reproducir música de YouTube",
+    description="API para buscar y reproducir música de YouTube Music",
     version=__version__,
     lifespan=lifespan,
 )
 
-# Configurar CORS - permitir todos los orígenes
+
+@app.exception_handler(AuthRequiredError)
+async def auth_required_handler(request: Request, exc: AuthRequiredError):
+    return JSONResponse(status_code=401, content={"detail": str(exc)})
+
+
+@app.middleware("http")
+async def catch_unhandled(request: Request, call_next):
+    """Convierte errores no controlados en 500 genérico (sin filtrar detalles al cliente).
+
+    Se registra antes que CORS para que la respuesta de error lleve cabeceras CORS.
+    """
+    try:
+        return await call_next(request)
+    except Exception as exc:
+        logger.exception("Error no controlado en %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Error interno del servidor", "error": type(exc).__name__},
+        )
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "Content-Range", "Content-Length", "Accept-Ranges"],
 )
 
-# Incluir routers
-app.include_router(search.router)
-app.include_router(stream.router)
-app.include_router(auth.router)
-app.include_router(library.router)
-app.include_router(local.router)
-app.include_router(podcasts.router)
-app.include_router(cache.router)
 
-
-@app.get("/")
-async def root():
+def _info() -> dict:
     return {
-        "message": __app_name__,
+        "app": __app_name__,
         "version": __version__,
-        "docs": "/docs",
-        "endpoints": {
-            "search": "/api/search?q=query",
-            "genre": "/api/search/genre/{genre}",
-            "home": "/api/home",
-            "stream": "/api/stream/{video_id}",
-            "download": "/api/download/{video_id}",
-            "auth_status": "/api/auth/status",
-            "auth_login": "/api/auth/login",
-            "auth_logout": "/api/auth/logout",
-            "library_playlists": "/api/library/playlists",
-            "library_liked_songs": "/api/library/liked-songs",
-            "library_playlist": "/api/library/playlist/{playlist_id}",
-            "podcasts_library": "/api/podcasts/library",
-            "podcasts_channels": "/api/podcasts/channels",
-            "podcasts_channel": "/api/podcasts/channel/{channel_id}",
-            "podcasts_channel_episodes": "/api/podcasts/channel/{channel_id}/episodes",
-            "local_playlists": "/api/local/playlists",
-            "local_playlist": "/api/local/playlist/{name}",
-            "local_stream": "/api/local/stream/{playlist}/{filename}",
-            "local_download": "/api/local/download/{playlist}/{filename}",
-            "local_download_zip": "/api/local/download-zip/{playlist}",
-            "cache_settings": "/api/cache/settings",
-            "cache_stats": "/api/cache/stats",
-            "cache_cleanup": "/api/cache/cleanup",
-            "cache_clear": "/api/cache/clear",
-        },
+        "ytdlp_version": ytdlp_version(),
+        "auth_required": bool(config.API_TOKEN),
     }
+
+
+@app.get("/api/health", tags=["meta"])
+def health():
+    """Público: estado, versión y si se exige token."""
+    return {"status": "ok", **_info()}
+
+
+protected = [Depends(require_api_key)]
+for r in (search, stream, auth, library, local, podcasts, cache, jobs):
+    app.include_router(r.router, dependencies=protected)
+
+
+if (config.STATIC_DIR / "index.html").exists():
+    # Frontend compilado (opcional): se sirve en la raíz
+    app.mount("/", StaticFiles(directory=config.STATIC_DIR, html=True), name="frontend")
+else:
+
+    @app.get("/", tags=["meta"])
+    def root():
+        return {"message": __app_name__, "docs": "/docs", "health": "/api/health", **_info()}
