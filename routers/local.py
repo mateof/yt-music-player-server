@@ -5,13 +5,15 @@ import logging
 import shutil
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from config import AUDIO_EXTENSIONS, DATA_DIR, INTERNAL_DIRS, content_type_for
 from security import content_disposition, safe_path
+from services import local_library
 from services.cache import format_size
 from services.jobs import MANIFEST
 
@@ -54,12 +56,21 @@ def list_local_playlists() -> dict:
             continue
         files = _audio_files(folder)
         total = sum(f.stat().st_size for f in files)
+        cover = None
+        try:
+            tagged = local_library.tags_for(folder.name)
+            first = next((t for t in sorted(tagged.values(), key=lambda t: t.filename.lower()) if t.has_cover), None)
+            if first:
+                cover = f"/api/local/cover/{quote(folder.name)}/{quote(first.filename)}"
+        except Exception as e:
+            logger.debug("Sin etiquetas para %s: %s", folder.name, e)
         playlists.append({
             "name": folder.name,
             "folder": folder.name,
             "trackCount": len(files),
             "totalSize": total,
             "totalSizeFormatted": format_size(total),
+            "cover": cover,
         })
     playlists.sort(key=lambda p: p["name"].lower())
     return {"playlists": playlists}
@@ -74,19 +85,31 @@ def get_local_playlist(playlist_name: str) -> dict:
     except (OSError, ValueError):
         by_file = {}
 
+    tags = local_library.tags_for(folder.name)
+    from services.youtube_music import stored_loudness
+
+    loudness = stored_loudness([v for v in by_file.values() if v])
     tracks = []
     total = 0
     for f in _audio_files(folder):
         size = f.stat().st_size
         total += size
+        tag = tags.get(f.name)
+        video_id = by_file.get(f.name)
         tracks.append({
             "filename": f.name,
-            "title": f.stem,
+            "title": (tag.title if tag and tag.title else f.stem),
+            "tagTitle": tag.title if tag else None,
+            "artist": tag.artist if tag else None,
+            "album": tag.album if tag else None,
+            "durationSeconds": tag.duration if tag else None,
+            "hasCover": bool(tag and tag.has_cover),
+            "loudnessDb": loudness.get(video_id) if video_id else None,
             "size": size,
             "sizeFormatted": format_size(size),
             "path": f"{folder.name}/{f.name}",
             "extension": f.suffix.lower(),
-            "videoId": by_file.get(f.name),
+            "videoId": video_id,
         })
     return {
         "name": playlist_name,
@@ -102,6 +125,16 @@ def get_local_playlist(playlist_name: str) -> dict:
 def stream_local_file(playlist_name: str, filename: str):
     path = _audio_file(playlist_name, filename)
     return FileResponse(path, media_type=content_type_for(path.suffix))
+
+
+@router.get("/cover/{playlist_name}/{filename}")
+def local_cover(playlist_name: str, filename: str):
+    path = _audio_file(playlist_name, filename)
+    cover = local_library.extract_cover(path)
+    if not cover:
+        raise HTTPException(status_code=404, detail="Sin carátula")
+    data, mime = cover
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/download/{playlist_name}/{filename}")
