@@ -1,0 +1,170 @@
+"""Administración: usuarios, programaciones y ajustes del servidor."""
+
+from typing import Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from security import require_admin
+from services import notify, schedules, sponsorblock, users
+
+router = APIRouter(tags=["admin"])
+admin_only = [Depends(require_admin)]
+
+
+# ---------- usuarios ----------
+
+
+class CreateUserBody(BaseModel):
+    name: str = Field(..., min_length=1, max_length=50)
+    is_admin: bool = False
+
+
+@router.get("/api/users", dependencies=admin_only)
+def list_users():
+    return {"users": users.list_users(), "multi_user_available": users.config.API_TOKEN != ""}
+
+
+@router.post("/api/users", dependencies=admin_only, status_code=201)
+def create_user(body: CreateUserBody):
+    try:
+        user, token = users.create_user(body.name, body.is_admin)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"user": user, "token": token}
+
+
+@router.post("/api/users/{user_id}/token", dependencies=admin_only)
+def regenerate_token(user_id: str):
+    try:
+        return {"token": users.regenerate_token(user_id)}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+
+
+@router.delete("/api/users/{user_id}", dependencies=admin_only)
+def delete_user(user_id: str):
+    if user_id == users.current_user().id:
+        raise HTTPException(status_code=400, detail="No puedes borrar tu propio usuario")
+    try:
+        users.delete_user(user_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    return {"success": True}
+
+
+# ---------- programaciones ----------
+
+
+class ScheduleBody(BaseModel):
+    type: Literal["playlist", "podcast"]
+    source_id: str = Field(..., min_length=1, max_length=200)
+    name: str = Field(..., min_length=1, max_length=200)
+    interval_hours: int = Field(24, ge=1, le=168)
+    enabled: bool = True
+    max_episodes: int = Field(5, ge=1, le=100)
+
+
+class SchedulePatch(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=200)
+    interval_hours: Optional[int] = Field(None, ge=1, le=168)
+    enabled: Optional[bool] = None
+    max_episodes: Optional[int] = Field(None, ge=1, le=100)
+    source_id: Optional[str] = Field(None, min_length=1, max_length=200)
+
+
+@router.get("/api/schedules")
+def list_schedules():
+    return {"schedules": schedules.list_schedules()}
+
+
+@router.post("/api/schedules", dependencies=admin_only, status_code=201)
+def create_schedule(body: ScheduleBody):
+    try:
+        return schedules.create(body.model_dump(), owner=users.current_user().id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.patch("/api/schedules/{schedule_id}", dependencies=admin_only)
+def update_schedule(schedule_id: str, body: SchedulePatch):
+    try:
+        return schedules.update(schedule_id, body.model_dump(exclude_none=True))
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Programación no encontrada")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete("/api/schedules/{schedule_id}", dependencies=admin_only)
+def delete_schedule(schedule_id: str):
+    try:
+        schedules.delete(schedule_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Programación no encontrada")
+    return {"success": True}
+
+
+@router.post("/api/schedules/{schedule_id}/run", dependencies=admin_only, status_code=202)
+def run_schedule(schedule_id: str):
+    try:
+        return schedules.run_now(schedule_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Programación no encontrada")
+
+
+# ---------- notificaciones ----------
+
+
+class NotificationsBody(BaseModel):
+    ntfy_url: Optional[str] = Field(None, max_length=500)
+    ntfy_topic: Optional[str] = Field(None, max_length=200)
+    telegram_chat_id: Optional[str] = Field(None, max_length=100)
+    telegram_bot_token: Optional[str] = Field(None, max_length=200)
+    on_job_finished: Optional[bool] = None
+    on_cookies_expired: Optional[bool] = None
+
+
+@router.get("/api/settings/notifications", dependencies=admin_only)
+def get_notifications():
+    return notify.get_settings()
+
+
+@router.put("/api/settings/notifications", dependencies=admin_only)
+def put_notifications(body: NotificationsBody):
+    try:
+        return notify.save_settings(body.model_dump(exclude_none=True))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/api/settings/notifications/test", dependencies=admin_only)
+def test_notifications():
+    results = notify.send("Prueba de YT Music Player", "Las notificaciones funcionan correctamente.")
+    if not results:
+        return {"success": False, "message": "No hay ningún canal configurado"}
+    failed = [k for k, ok in results.items() if not ok]
+    if failed:
+        return {"success": False, "message": f"Falló: {', '.join(failed)}", "results": results}
+    return {"success": True, "message": f"Enviado a: {', '.join(results)}", "results": results}
+
+
+# ---------- ajustes del servidor ----------
+
+
+class ServerSettingsBody(BaseModel):
+    sponsorblock_downloads: Optional[bool] = None
+    default_country: Optional[str] = Field(None, min_length=2, max_length=2)
+
+
+@router.get("/api/settings/server")
+def get_server_settings():
+    return sponsorblock.server_settings()
+
+
+@router.put("/api/settings/server", dependencies=admin_only)
+def put_server_settings(body: ServerSettingsBody):
+    try:
+        return sponsorblock.save_server_settings(body.model_dump(exclude_none=True))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
