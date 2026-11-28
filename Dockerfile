@@ -6,8 +6,8 @@ FROM python:3.12-slim AS ffmpeg
 ARG FFMPEG_VERSION=7.1.1
 ARG CHROMAPRINT_VERSION=1.5.1
 
-RUN apt-get update     && apt-get install -y --no-install-recommends build-essential nasm pkg-config cmake curl xz-utils        ca-certificates libmp3lame-dev zlib1g-dev     && rm -rf /var/lib/apt/lists/*     # enlazar LAME y zlib en estático: sin el enlace .so de desarrollo el linker usa el .a
-    && find /usr/lib -name 'libmp3lame.so' -delete -o -name 'libz.so' -delete
+# LAME y zlib se enlazan en estático: sin el enlace .so de desarrollo el linker usa el .a
+RUN apt-get update     && apt-get install -y --no-install-recommends build-essential nasm pkg-config cmake curl xz-utils        ca-certificates libmp3lame-dev zlib1g-dev     && rm -rf /var/lib/apt/lists/*     && find /usr/lib -name 'libmp3lame.so' -delete -o -name 'libz.so' -delete
 
 WORKDIR /src
 # Chromaprint (huellas para reconocer canciones) como librería estática con KissFFT
