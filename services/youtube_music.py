@@ -480,3 +480,214 @@ def _format_podcast_episode(episode: dict, podcast_name: str) -> dict:
         "description": episode.get("description", ""),
         "type": "episode",
     }
+
+
+# ============ v1.2: volumen, explorar, búsqueda unificada, historial, edición ============
+
+_loudness_lock = __import__("threading").Lock()
+
+
+def get_loudness(video_id: str) -> dict:
+    """loudnessDb de YouTube (positivo = más fuerte que la referencia). Cacheado en SQLite."""
+    import db
+
+    row = db.query_one("SELECT loudness_db, lkfs FROM track_meta WHERE video_id=?", (video_id,))
+    if row:
+        return {"loudnessDb": row["loudness_db"], "lkfs": row["lkfs"]}
+    song = _get_ytmusic().get_song(video_id)
+    loudness = lkfs = None
+    for fmt in (song.get("streamingData") or {}).get("adaptiveFormats") or []:
+        if fmt.get("loudnessDb") is not None:
+            loudness = float(fmt["loudnessDb"])
+            if fmt.get("trackAbsoluteLoudnessLkfs") is not None:
+                lkfs = float(fmt["trackAbsoluteLoudnessLkfs"])
+            if str(fmt.get("mimeType", "")).startswith("audio/"):
+                break
+    with _loudness_lock:
+        db.execute(
+            "INSERT OR REPLACE INTO track_meta(video_id, loudness_db, lkfs, updated_at) VALUES(?,?,?,?)",
+            (video_id, loudness, lkfs, db.now_iso()),
+        )
+    return {"loudnessDb": loudness, "lkfs": lkfs}
+
+
+def stored_loudness(video_ids: list[str]) -> dict[str, float | None]:
+    import db
+
+    if not video_ids:
+        return {}
+    marks = ",".join("?" * len(video_ids))
+    rows = db.query(f"SELECT video_id, loudness_db FROM track_meta WHERE video_id IN ({marks})", tuple(video_ids))
+    return {r["video_id"]: r["loudness_db"] for r in rows}
+
+
+def _format_release(item: dict) -> dict:
+    artists = _artists(item)
+    return {
+        "albumId": item.get("browseId"),
+        "title": item.get("title"),
+        "artist": ", ".join(a["name"] for a in artists) if artists else (item.get("artist") or None),
+        "artistId": next((a["id"] for a in artists if a.get("id")), None),
+        "thumbnail": _thumb(item),
+        "type": item.get("type") or "Album",
+        "year": item.get("year"),
+    }
+
+
+def _format_artist_item(item: dict) -> dict:
+    artists = _artists(item)
+    return {
+        "artistId": item.get("browseId") or next((a["id"] for a in artists if a.get("id")), None),
+        "name": item.get("artist") or item.get("title") or (artists[0]["name"] if artists else "Unknown"),
+        "thumbnail": _thumb(item),
+        "subscribers": item.get("subscribers"),
+    }
+
+
+def _format_playlist_item(item: dict) -> dict:
+    pid = item.get("playlistId") or item.get("browseId") or ""
+    if pid.startswith("VL"):
+        pid = pid[2:]
+    return {
+        "playlistId": pid,
+        "title": item.get("title"),
+        "thumbnail": _thumb(item),
+        "author": item.get("author") if isinstance(item.get("author"), str) else None,
+        "description": item.get("description"),
+        "itemCount": item.get("itemCount"),
+    }
+
+
+def get_explore() -> dict:
+    yt = _get_ytmusic()
+    explore = yt.get_explore()
+    moods = yt.get_mood_categories()
+    trending = explore.get("trending") or {}
+    return {
+        "newReleases": [_format_release(r) for r in explore.get("new_releases") or [] if r.get("browseId")],
+        "trending": [_format_song(s) for s in trending.get("items") or [] if s.get("videoId")],
+        "trendingPlaylistId": trending.get("playlist"),
+        "moods": [{"title": m["title"], "params": m["params"]} for m in moods.get("Moods & moments", [])],
+        "genres": [{"title": m["title"], "params": m["params"]} for m in moods.get("Genres", [])],
+        "newVideos": [_format_song(s) for s in explore.get("new_videos") or [] if s.get("videoId")],
+    }
+
+
+def get_mood_playlists(params: str) -> list[dict]:
+    return [_format_playlist_item(p) for p in _get_ytmusic().get_mood_playlists(params)]
+
+
+_COUNTRY_NAMES = {
+    "ZZ": "Global", "ES": "España", "AR": "Argentina", "MX": "México", "US": "Estados Unidos", "GB": "Reino Unido",
+    "FR": "Francia", "DE": "Alemania", "IT": "Italia", "PT": "Portugal", "BR": "Brasil", "CO": "Colombia",
+    "CL": "Chile", "PE": "Perú", "VE": "Venezuela", "UY": "Uruguay", "EC": "Ecuador", "CA": "Canadá",
+    "AU": "Australia", "JP": "Japón", "KR": "Corea del Sur", "NL": "Países Bajos", "BE": "Bélgica",
+}
+
+
+def get_charts(country: str = "ZZ") -> dict:
+    yt = _get_ytmusic()
+    charts = yt.get_charts(country.upper())
+    options = (charts.get("countries") or {}).get("options") or []
+    playlists = [_format_playlist_item(p) for p in charts.get("videos") or []]
+    songs: list[dict] = []
+    if playlists and playlists[0]["playlistId"]:
+        try:
+            songs = get_playlist(playlists[0]["playlistId"], limit=100)["tracks"]
+        except Exception as e:
+            logger.info("No se pudieron cargar las canciones del chart: %s", e)
+    artists = []
+    for i, a in enumerate(charts.get("artists") or []):
+        item = _format_artist_item(a)
+        item["rank"] = int(a.get("rank") or i + 1)
+        item["trend"] = a.get("trend")
+        artists.append(item)
+    return {
+        "country": country.upper(),
+        "countries": [{"code": c, "name": _COUNTRY_NAMES.get(c, c)} for c in options],
+        "songs": songs,
+        "videos": [],
+        "playlists": playlists,
+        "artists": artists,
+    }
+
+
+def get_search_suggestions(query: str) -> list[str]:
+    result = _get_ytmusic().get_search_suggestions(query)
+    return [s if isinstance(s, str) else s.get("text", "") for s in result][:10]
+
+
+def _format_any(item: dict) -> dict | None:
+    t = item.get("resultType")
+    if t in ("song", "video"):
+        if not item.get("videoId"):
+            return None
+        data = _format_song(item)
+        data["type"] = t
+        return data
+    if t == "album":
+        return _format_release(item)
+    if t == "artist":
+        return _format_artist_item(item)
+    if t == "playlist":
+        return _format_playlist_item(item)
+    if t == "podcast":
+        return _format_podcast(item)
+    if t == "episode":
+        return _format_episode(item)
+    return None
+
+
+def search_all(query: str) -> dict:
+    results = _get_ytmusic().search(query, limit=20)
+    out: dict = {k: [] for k in ("songs", "videos", "albums", "artists", "playlists", "podcasts", "episodes")}
+    out["top"] = None
+    keys = {"song": "songs", "video": "videos", "album": "albums", "artist": "artists",
+            "playlist": "playlists", "podcast": "podcasts", "episode": "episodes"}
+    for item in results:
+        formatted = _format_any(item)
+        if formatted is None:
+            continue
+        if item.get("category") == "Top result" and out["top"] is None:
+            out["top"] = {"resultType": item.get("resultType"), **formatted}
+            continue
+        key = keys.get(item.get("resultType"))
+        if key:
+            out[key].append(formatted)
+    return out
+
+
+def get_history() -> list[dict]:
+    tracks = []
+    for t in _get_ytmusic(require_auth=True).get_history():
+        if not t.get("videoId"):
+            continue
+        song = _format_song(t)
+        song["playedAt"] = t.get("played")
+        tracks.append(song)
+    return tracks
+
+
+def create_playlist_with_items(title: str, description: str, privacy: str, video_ids: list[str]) -> dict:
+    result = _get_ytmusic(require_auth=True).create_playlist(
+        title, description, privacy_status=privacy, video_ids=video_ids or None
+    )
+    if not isinstance(result, str):
+        raise RuntimeError("YouTube Music no devolvió un playlistId")
+    return {"playlistId": result, "title": title, "description": description, "privacy": privacy}
+
+
+def edit_playlist(playlist_id: str, title: str | None = None, description: str | None = None,
+                  privacy: str | None = None) -> dict:
+    result = _get_ytmusic(require_auth=True).edit_playlist(
+        playlist_id, title=title, description=description, privacyStatus=privacy
+    )
+    status = result.get("status") if isinstance(result, dict) else result
+    return {"success": status == "STATUS_SUCCEEDED"}
+
+
+def move_playlist_item(playlist_id: str, set_video_id: str, before_set_video_id: str | None = None) -> dict:
+    move = (set_video_id, before_set_video_id) if before_set_video_id else set_video_id
+    result = _get_ytmusic(require_auth=True).edit_playlist(playlist_id, moveItem=move)
+    status = result.get("status") if isinstance(result, dict) else result
+    return {"success": status == "STATUS_SUCCEEDED"}

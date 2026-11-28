@@ -5,6 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from security import validate_video_id
+from services import youtube_music as yt
 from services.youtube_music import (
     get_album,
     get_artist,
@@ -83,3 +84,51 @@ def lyrics(video_id: str):
     if not result:
         raise HTTPException(status_code=404, detail="Letra no disponible")
     return result
+
+
+# ---------- v1.2: explorar, búsqueda unificada, volumen y SponsorBlock ----------
+
+
+@router.get("/search/suggestions")
+def search_suggestions(q: str = Query(..., min_length=1, max_length=200)):
+    return {"suggestions": yt.get_search_suggestions(q)}
+
+
+@router.get("/search/all")
+def search_everything(q: str = Query(..., min_length=1, max_length=200)):
+    return yt.search_all(q)
+
+
+@router.get("/explore")
+def explore():
+    return yt.get_explore()
+
+
+@router.get("/explore/mood/{params}")
+def explore_mood(params: str):
+    return {"playlists": yt.get_mood_playlists(params)}
+
+
+@router.get("/charts")
+def charts(country: str | None = Query(None, min_length=2, max_length=2)):
+    from services.sponsorblock import server_settings
+
+    return yt.get_charts(country or server_settings()["default_country"])
+
+
+@router.get("/song/{video_id}/loudness")
+def song_loudness(video_id: str):
+    validate_video_id(video_id)
+    try:
+        return yt.get_loudness(video_id)
+    except Exception:
+        return {"loudnessDb": None, "lkfs": None}
+
+
+@router.get("/segments/{video_id}")
+def segments(video_id: str, categories: str | None = Query(None, max_length=200)):
+    from services.sponsorblock import get_segments
+
+    validate_video_id(video_id)
+    cats = [c.strip() for c in categories.split(",")] if categories else None
+    return {"segments": get_segments(video_id, cats)}
