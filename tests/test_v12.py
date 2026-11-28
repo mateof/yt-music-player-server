@@ -358,6 +358,16 @@ def test_subsonic_podcasts(client, monkeypatch):
                               "date": "Jan 15, 2024" if n == 1 else "Mar 2, 2024", "thumbnail": None}]}
 
     monkeypatch.setattr(ytm, "get_podcast_details", details)
+    subsonic._meta_mem.clear()
+
+    class FakeYT:
+        def get_song(self, vid):
+            if vid == "ep1aaaaaaaa":
+                return {"microformat": {"microformatDataRenderer": {"publishDate": "2026-11-25T09:00:16-08:00"}},
+                        "videoDetails": {"lengthSeconds": "4617", "viewCount": "97653"}}
+            raise RuntimeError("sin datos")
+
+    monkeypatch.setattr(ytm, "_get_ytmusic", lambda require_auth=False: FakeYT())
     base = {"apiKey": "admin-token", "f": "json"}
 
     def call(method, **extra):
@@ -367,14 +377,20 @@ def test_subsonic_podcasts(client, monkeypatch):
     assert [ch["title"] for ch in chans] == ["Mi canal", "Mi podcast"]
     ep = chans[1]["episode"][0]
     assert "null" not in c.get("/rest/getPodcasts", params=base).text  # opcionales omitidos, no null
-    assert ep["streamId"] == "yt-ep1aaaaaaaa" and ep["status"] == "completed" and ep["publishDate"] == "2024-01-15T00:00:00Z"
-    assert ep["artist"] == "Mi podcast" and ep["duration"] == 3600
+    # fecha y duración exactas de get_song (guardadas en la base de datos)
+    assert ep["streamId"] == "yt-ep1aaaaaaaa" and ep["status"] == "completed" and ep["publishDate"] == "2026-11-25T17:00:16Z"
+    assert ep["artist"] == "Mi podcast" and ep["duration"] == 4617 and ep["year"] == 2026
+    import db
+
+    assert db.get_setting("ep1aaaaaaaa", scope="episode_meta")["seconds"] == 4617
+    # sin datos de get_song: se usa la fecha de la lista si la hay
+    assert chans[0]["episode"][0]["publishDate"] == "2024-03-02T00:00:00Z"
     assert set(seen_users) == {"admin"}  # el usuario llega a los hilos paralelos
     assert "episode" not in call("getPodcasts", includeEpisodes="false")["podcasts"]["channel"][0]
     one = call("getPodcasts", id="ytpod-MPSPPod1")["podcasts"]["channel"]
     assert len(one) == 1 and one[0]["episode"][0]["title"] == "Episodio 1"
     newest = call("getNewestPodcasts", count=5)["newestPodcasts"]["episode"]
-    assert [e["title"] for e in newest] == ["Episodio 2", "Episodio 1"]
+    assert [e["title"] for e in newest] == ["Episodio 1", "Episodio 2"]  # 2026 antes que 2024
     assert call("getPodcastEpisode", id="yt-ep2aaaaaaaa")["podcastEpisode"]["title"] == "Episodio 2"
     root = call("getMusicDirectory", id="1")["directory"]["child"]
     assert root[-1]["id"] == "ytpods"
@@ -395,3 +411,22 @@ def test_subsonic_duration_text():
 
     assert d({"durationSeconds": 12, "duration": "1 hr"}) == 12
     assert d({"duration": "1 hr 16 min"}) == 4560 and d({"duration": "1:02:03"}) == 3723 and d({"duration": None}) == 0
+
+
+def test_subsonic_channel_uses_its_podcast(monkeypatch):
+    from routers import subsonic
+    from services import youtube_music as ytm
+
+    subsonic._pod_details.clear()
+
+    def details(pid):
+        if pid.startswith("UC"):
+            return {"title": "Canal", "description": "", "type": "channel", "podcasts": ["MPSPfull"],
+                    "episodes": [{"videoId": "a0000000000", "title": "Último"}]}
+        return {"title": "Podcast", "description": "Descripción del programa", "type": "podcast",
+                "episodes": [{"videoId": f"a{i:010d}", "title": f"E{i}", "description": "d"} for i in range(3)]}
+
+    monkeypatch.setattr(ytm, "get_podcast_details", details)
+    show = subsonic._yt_show("UCcanal")
+    assert show["title"] == "Canal" and show["description"] == "Descripción del programa"
+    assert len(show["episodes"]) == 3

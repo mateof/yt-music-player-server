@@ -360,6 +360,8 @@ def _get_channel_as_podcast(yt: YTMusic, channel_id: str) -> dict:
             _format_channel_episode(ep, title)
             for ep in (channel.get("episodes") or {}).get("results", [])
         ],
+        # Podcasts del canal (p. ej. el que tiene la lista completa de episodios)
+        "podcasts": [p["browseId"] for p in (channel.get("podcasts") or {}).get("results", []) if p.get("browseId")],
         "type": "channel",
     }
 
@@ -443,6 +445,7 @@ def _format_channel_episode(episode: dict, channel_name: str) -> dict:
         "duration": episode.get("duration"),
         "durationSeconds": episode.get("duration_seconds") or 0,
         "date": episode.get("date"),
+        "description": episode.get("description") or "",
         "type": "episode",
     }
 
