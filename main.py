@@ -67,17 +67,25 @@ async def lifespan(app: FastAPI):
     logger.info("%s %s | yt-dlp %s | API_TOKEN %s", __app_name__, __version__, ytdlp_version(),
                 "activado" if config.API_TOKEN else "desactivado")
     logger.info("Caché: %s archivos eliminados, %s liberados", result["deleted"], result["freed_formatted"])
+    hardening.on_startup()
     yield
     from services import schedules as _schedules
 
     _schedules.stop()
 
 
+from services import hardening  # noqa: E402
+
+hardening.install_log_redaction()
+
+# /docs y /openapi.json describen toda la API: solo si se piden (ENABLE_DOCS=1)
+_docs = {} if hardening.ENABLE_DOCS else {"docs_url": None, "redoc_url": None, "openapi_url": None}
 app = FastAPI(
     title=__app_name__,
     description="API para buscar y reproducir música de YouTube Music",
     version=__version__,
     lifespan=lifespan,
+    **_docs,
 )
 
 
@@ -94,12 +102,15 @@ async def catch_unhandled(request: Request, call_next):
     """
     try:
         return await call_next(request)
-    except Exception as exc:
+    except hardening.BodyTooLarge:
+        return JSONResponse(status_code=413, content={"detail": "Petición demasiado grande"})
+    except Exception:
         logger.exception("Error no controlado en %s %s", request.method, request.url.path)
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "Error interno del servidor", "error": type(exc).__name__},
-        )
+        return JSONResponse(status_code=500, content={"detail": "Error interno del servidor"})
+
+
+# La más externa: red permitida, IP bloqueada, tamaño máximo del cuerpo y cabeceras de seguridad
+app.add_middleware(hardening.SecurityMiddleware)
 
 
 app.add_middleware(

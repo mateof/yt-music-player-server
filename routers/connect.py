@@ -25,10 +25,14 @@ async def list_devices():
 async def connect_ws(ws: WebSocket):
     # El navegador no manda cabeceras en WS: el token llega por ?api_key= (el contextvar de
     # require_api_key no aplica aquí, se resuelve a mano).
+    from services import hardening
+
     token = ws.query_params.get("api_key") or ws.headers.get("x-api-key") or ""
-    user = await run_in_threadpool(users.resolve_token, token)
+    user = None if token.startswith("m1.") else await run_in_threadpool(users.resolve_token, token)
     await ws.accept()
     if user is None:
+        if token and ws.client:
+            hardening.record_auth_failure(ws.client.host, "ws")
         await ws.send_json({"type": "error", "detail": "API key inválida o ausente"})
         await ws.close(code=4401)
         return

@@ -74,7 +74,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `API_TOKEN` | *(empty)* | If set, every `/api/*` route except `/api/health` requires `X-API-Key: <token>` or `?api_key=<token>`. It is the token of the `admin` user and is required to create more users. **Recommended whenever the port is reachable from a network.** |
+| `API_TOKEN` | *(empty)* | If set, every `/api/*` route except `/api/health` requires `X-API-Key: <token>` or `?api_key=<token>`. Use a long random value (24+ characters; `openssl rand -hex 32`). It is the token of the `admin` user and is required to create more users. **Recommended whenever the port is reachable from a network.** |
 | `SUBSONIC_PASSWORD` | *(generated)* | Fixed Subsonic password for `admin`. Otherwise each user gets a generated one (see *Settings → Subsonic* in the frontend). |
 | `LASTFM_API_KEY` / `LASTFM_API_SECRET` | *(empty)* | Enables Last.fm scrobbling ([create an API account](https://www.last.fm/api/account/create)). ListenBrainz only needs the user token. |
 | `DISABLE_SCHEDULER` | *(empty)* | `1` disables scheduled syncs, the periodic cookie check, automatic backups and the cleanup of expired parties. |
@@ -87,6 +87,34 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 | `STATIC_DIR` | `./static` | If it contains an `index.html` (a frontend build made with `--base=./`), it is served at `/` |
 | `LOG_LEVEL` | `INFO` | Python log level |
 | `PUID` / `PGID` | `1000` | (Docker) owner of the volumes; the app runs as this unprivileged user |
+| `ALLOWED_NETWORKS` | *(empty = any)* | Comma-separated CIDRs allowed to use the API (e.g. `192.168.1.0/24,100.64.0.0/10` for LAN + Tailscale). Others get 403. |
+| `FORWARDED_ALLOW_IPS` | private ranges (Docker image) | IPs/CIDRs of the reverse proxy whose `X-Forwarded-For` is trusted. Never `*`: anyone could fake their IP and dodge the lockout. |
+| `MAX_AUTH_FAILURES` / `AUTH_LOCKOUT_SECONDS` | `10` / `900` | Failed logins (API key, Subsonic, WebSocket, party code) per IP within 10 min before that IP is blocked. |
+| `ALLOW_OPEN_PUBLIC` | *(empty)* | Without `API_TOKEN` the API only answers the local network; `1` opens it to anyone (not recommended). |
+| `ENABLE_DOCS` | *(empty)* | `1` publishes `/docs`, `/redoc` and `/openapi.json` (off by default). |
+| `MAX_BODY_MB` | `16` | Maximum request body (backup uploads allow 1.1 GB, Subsonic 1 MB). |
+| `MAX_PARALLEL_MP3` | `3` | MP3 conversions running at once. |
+
+### Security
+
+Since 1.4.0:
+
+- **Lockout:** after `MAX_AUTH_FAILURES` failed logins an IP is blocked for 15 min (429). Admins see blocked IPs and can unblock them in *Server status → Security*.
+- **Credentials in URLs:** the access log redacts `api_key`, `apiKey`, `p`, `t`, `s` and `token`. Audio, cover and download URLs from the web app carry a signed **media token** (`POST /api/me/media-token`): it lasts 24 h, only works for `GET` media routes and stops working when the user's key is regenerated.
+- **Open mode:** without `API_TOKEN` only private networks are served.
+- **Headers:** `nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, a strict CSP on the API, and HSTS over HTTPS. There is no `Server` header.
+- **Authorization:** only admins can delete local music or change and clear the cache. Users only see and cancel their own download jobs.
+- **Limits:**
+  - request bodies are capped;
+  - Subsonic accepts no multipart uploads;
+  - parallel cache downloads, MP3 conversions and per-user calls to yt-dlp-heavy endpoints are limited;
+  - each user can have at most 10 download jobs queued.
+- **Sessions:** changing `API_TOKEN` signs out the admin's passkey sessions. *Server status → Security* can sign out every session.
+- **Recommendations:**
+  - use a long random `API_TOKEN` (`openssl rand -hex 32`);
+  - serve over HTTPS behind a reverse proxy;
+  - publish the port only on `127.0.0.1`;
+  - set `ALLOWED_NETWORKS` if you only use it from home or a VPN.
 
 ### YouTube Music authentication
 
@@ -136,6 +164,8 @@ Delete that folder to go back to the version of the image. *Restart* (`POST /api
 the process: Docker brings it back thanks to `restart: unless-stopped` (already set in the compose files).
 
 ## API documentation
+
+With `ENABLE_DOCS=1`:
 
 - Swagger UI: `http://localhost:8000/docs`
 - ReDoc: `http://localhost:8000/redoc`

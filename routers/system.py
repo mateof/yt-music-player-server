@@ -38,6 +38,24 @@ def ytdlp_update_status():
     return status.ytdlp_update_status()
 
 
+@router.post("/sessions/revoke")
+def revoke_sessions():
+    """Cierra todas las sesiones de passkey (de todos los usuarios)."""
+    import db
+
+    n = db.execute("DELETE FROM sessions").rowcount
+    return {"success": True, "revoked": n}
+
+
+@router.post("/security/unblock")
+def unblock_ips():
+    """Desbloquea las IP bloqueadas por intentos fallidos."""
+    from services import hardening
+
+    hardening.auth_guard.reset()
+    return {"success": True}
+
+
 @router.post("/restart", status_code=202)
 def restart():
     status.schedule_restart()

@@ -23,14 +23,26 @@ router = APIRouter(prefix="/api/library", tags=["library"])
 
 
 class TrackInfo(BaseModel):
-    videoId: str
-    title: str
-    artist: Optional[str] = None
+    videoId: str = Field(..., max_length=11)
+    title: str = Field(..., max_length=500)
+    artist: Optional[str] = Field(None, max_length=500)
 
 
 class DownloadPlaylistRequest(BaseModel):
     playlist_name: str = Field(..., min_length=1, max_length=200)
-    tracks: List[TrackInfo]
+    tracks: List[TrackInfo] = Field(..., max_length=5000)
+
+
+MAX_ACTIVE_JOBS_PER_USER = 10
+
+
+def _check_job_quota() -> None:
+    from services.users import current_user
+
+    name = current_user().name
+    active = [j for j in jobs.list_jobs() if j.get("user") == name and j["status"] in ("queued", "running")]
+    if len(active) >= MAX_ACTIVE_JOBS_PER_USER:
+        raise HTTPException(status_code=429, detail="Tienes demasiadas descargas en cola; espera a que terminen")
 
 
 class SyncPlaylistRequest(BaseModel):
@@ -92,6 +104,7 @@ def download_playlist_to_server(request: DownloadPlaylistRequest):
         raise HTTPException(status_code=400, detail="No hay canciones para descargar")
     for t in request.tracks:
         validate_video_id(t.videoId)
+    _check_job_quota()
     job = jobs.submit(
         request.playlist_name,
         [jobs.Track(t.videoId, t.title, t.artist) for t in request.tracks],
@@ -110,6 +123,7 @@ def sync_playlist(playlist_id: str, request: Optional[SyncPlaylistRequest] = Non
         for t in playlist["tracks"]
         if t.get("videoId") and t["videoId"] not in known
     ]
+    _check_job_quota()
     job = jobs.submit(name, pending, job_type="sync")
     return {"job_id": job.id, "status": job.status, "total": job.total, "playlist_name": name}
 

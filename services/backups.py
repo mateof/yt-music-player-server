@@ -123,12 +123,17 @@ def delete_backup(name: str) -> None:
     path_of(name).unlink()
 
 
+MAX_UNCOMPRESSED = 5 * 1024 * 1024 * 1024
+
+
 def _validate_zip(path: Path) -> None:
     try:
         with zipfile.ZipFile(path) as zf:
             names = zf.namelist()
             if "app.db" not in names:
                 raise BackupError(400, "La copia no contiene app.db")
+            if sum(i.file_size for i in zf.infolist()) > MAX_UNCOMPRESSED:
+                raise BackupError(400, "La copia descomprimida ocupa demasiado")
             bad = [n for n in names if not MEMBER_RE.match(n)]
             if bad:
                 raise BackupError(400, "La copia contiene ficheros no permitidos")

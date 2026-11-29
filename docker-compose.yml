@@ -5,6 +5,7 @@ services:
       dockerfile: Dockerfile
     container_name: yt-music-api
     ports:
+      # Con un proxy inverso en la misma máquina, publica solo en local: "127.0.0.1:8000:8000"
       - "8000:8000"
     volumes:
       - ./data:/app/data          # música descargada y caché
@@ -26,6 +27,12 @@ services:
       # Copias de seguridad automáticas de userdata/ (0 = desactivadas) y cuántas conservar
       - BACKUP_INTERVAL_HOURS=${BACKUP_INTERVAL_HOURS:-24}
       - BACKUP_KEEP=${BACKUP_KEEP:-7}
+      # Seguridad (ver README): redes permitidas (vacío = todas), IPs de confianza del proxy,
+      # intentos fallidos antes de bloquear una IP y /docs (desactivado por defecto)
+      - ALLOWED_NETWORKS=${ALLOWED_NETWORKS:-}
+      - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
+      - MAX_AUTH_FAILURES=${MAX_AUTH_FAILURES:-10}
+      - ENABLE_DOCS=${ENABLE_DOCS:-}
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
     # Necesario para «Reiniciar» desde la app (actualizar yt-dlp, aplicar restauraciones)

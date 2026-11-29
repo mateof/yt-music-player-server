@@ -71,6 +71,15 @@ class HistoryBody(BaseModel):
     source: Literal["remote", "local"] = "remote"
 
 
+@router.post("/media-token")
+def media_token():
+    """Token de corta duración para poner en las URL de audio en lugar de la clave de verdad."""
+    from services import media_tokens
+
+    token, exp = media_tokens.issue(current_user().id)
+    return {"token": token, "expires_at": exp}
+
+
 @router.post("/history")
 def add_history(body: HistoryBody):
     uid = current_user().id

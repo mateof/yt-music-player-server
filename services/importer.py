@@ -73,10 +73,33 @@ def _track(title, artist="", album=None, duration=None) -> dict | None:
     return out
 
 
+_MAX_PAGE = 8 * 1024 * 1024
+
+
 def _fetch(url: str) -> str:
+    """Página de Apple Music: cada salto de redirección se comprueba (nada de otros hosts)."""
+    from urllib.parse import urljoin
+
+    if "://" not in url:
+        url = "https://" + url
     try:
-        r = httpx.get(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "en"}, timeout=15,
-                      follow_redirects=True)
+        with httpx.Client(headers={"User-Agent": USER_AGENT, "Accept-Language": "en"}, timeout=15) as client:
+            for _ in range(4):
+                if urlparse(url).scheme != "https" or urlparse(url).hostname != "music.apple.com":
+                    raise ImportFailed("Enlace no soportado: usa Spotify, Apple Music o YouTube")
+                with client.stream("GET", url) as r:
+                    if r.is_redirect and r.headers.get("location"):
+                        url = urljoin(url, r.headers["location"])
+                        continue
+                    body = b""
+                    for chunk in r.iter_bytes():
+                        body += chunk
+                        if len(body) > _MAX_PAGE:
+                            raise ImportFailed("La página es demasiado grande")
+                    r._content = body
+                    break
+            else:
+                raise ImportFailed("Demasiadas redirecciones")
     except httpx.HTTPError as e:
         raise ImportFailed(f"No se pudo descargar la página ({type(e).__name__})")
     if r.status_code == 404:
@@ -320,7 +343,7 @@ def parse(url: str | None = None, text: str | None = None) -> dict:
         host = urlparse(url if "://" in url else "https://" + url).hostname or ""
         if "spotify" in host or url.startswith("spotify:"):
             result = _spotify(url)
-        elif host.endswith("music.apple.com"):
+        elif host == "music.apple.com":
             result = parse_apple_page(_fetch(url))
         elif host.endswith(("youtube.com", "youtu.be")):
             result = _youtube(url)
