@@ -121,7 +121,7 @@ def features() -> list[str]:
     out = ["connect", "party", "import", "feeds"]
     if recognize_service.available():
         out.append("recognize")
-    out += ["stats", "status", "backups"]
+    out += ["stats", "status", "backups", "activity"]
     if passkeys_service.available() and auth_mode() == "token":
         out.append("passkeys")
     return out
