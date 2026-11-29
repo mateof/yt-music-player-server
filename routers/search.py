@@ -53,6 +53,14 @@ def podcast_detail(podcast_id: str):
     return with_episode_meta(get_podcast_details(podcast_id))
 
 
+@router.get("/podcast/{podcast_id}/episodes")
+def podcast_episodes(podcast_id: str, continuation: str | None = Query(None, max_length=32)):
+    """Siguiente página de episodios (la primera va en /podcast/{id}, con su `continuation`)."""
+    from routers.podcasts import with_episode_meta
+
+    return with_episode_meta(yt.get_show_episodes_page(podcast_id, continuation))
+
+
 @router.get("/episodes")
 def episodes(q: str = Query(..., min_length=1, max_length=200)):
     return {"results": search_episodes(q), "query": q}
