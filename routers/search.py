@@ -99,6 +99,16 @@ def lyrics(video_id: str):
 # ---------- v1.2: explorar, búsqueda unificada, volumen y SponsorBlock ----------
 
 
+@router.get("/search/category/{category}")
+def search_by_category(
+    category: Literal["songs", "videos", "albums", "artists", "playlists", "podcasts", "episodes"],
+    q: str = Query(..., min_length=1, max_length=200),
+    offset: int = Query(0, ge=0, le=yt.SEARCH_MAX),
+):
+    """Resultados de una categoría paginados de 20 en 20 (`nextOffset` para la siguiente)."""
+    return yt.search_category(q, category, offset)
+
+
 @router.get("/search/suggestions")
 def search_suggestions(q: str = Query(..., min_length=1, max_length=200)):
     return {"suggestions": yt.get_search_suggestions(q)}

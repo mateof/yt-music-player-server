@@ -190,6 +190,7 @@ With `ENABLE_DOCS=1`:
 | `GET /api/local/playlists` | Downloaded playlists |
 | `GET /api/explore` · `GET /api/charts?country=` | Explore and charts |
 | `GET /api/search/all?q=` · `GET /api/search/suggestions?q=` | Unified search / suggestions |
+| `GET /api/search/category/{songs|videos|albums|artists|playlists|podcasts|episodes}?q=&offset=` | One category, 20 per page (`nextOffset`, `hasMore`), up to 500 results |
 | `GET /api/song/{videoId}/loudness` · `GET /api/segments/{videoId}` | Loudness / SponsorBlock |
 | `GET /api/me` · `/api/me/history` · `/api/me/positions` · `/api/me/state` | Current user data |
 | `/api/me/scrobbling` · `POST /api/me/scrobble` | Scrobbling |

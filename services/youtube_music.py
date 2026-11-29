@@ -771,6 +771,76 @@ def search_all(query: str) -> dict:
     return out
 
 
+# Búsqueda por categoría con paginación. ytmusicapi no expone el token de continuación de la
+# búsqueda, así que se pide con un `limit` creciente (20 → 60 → 140 → 300 → 500) y se guarda la
+# lista más larga 15 min: las páginas siguientes salen de memoria hasta agotarla.
+SEARCH_CATEGORIES = {
+    "songs": "songs", "videos": "videos", "albums": "albums", "artists": "artists",
+    "playlists": "playlists", "podcasts": "podcasts", "episodes": "episodes",
+}
+SEARCH_PAGE = 20
+SEARCH_MAX = 500
+_SEARCH_STEPS = (20, 60, 140, 300, SEARCH_MAX)
+_search_cache: dict[tuple, tuple[float, list[dict], bool, int]] = {}
+_search_lock = __import__("threading").Lock()
+
+
+def _item_key(item: dict) -> str | None:
+    for k in ("videoId", "playlistId", "albumId", "artistId", "podcastId", "browseId"):
+        if item.get(k):
+            return f"{k}:{item[k]}"
+    return None
+
+
+def search_category(query: str, category: str, offset: int = 0, page: int = SEARCH_PAGE) -> dict:
+    """Página `offset..offset+page` de una búsqueda filtrada por categoría."""
+    import time
+
+    from services.users import current_user
+
+    if category not in SEARCH_CATEGORIES:
+        raise ValueError("Categoría no válida")
+    offset = max(0, min(offset, SEARCH_MAX))
+    key = (current_user().id, category, query.strip().lower())
+    need = min(offset + page, SEARCH_MAX)
+    now = time.monotonic()
+    with _search_lock:
+        hit = _search_cache.get(key)
+    if hit and now - hit[0] < _FULL_TTL:
+        _, items, exhausted, fetched = hit
+    else:
+        items, exhausted, fetched = [], False, 0
+    if len(items) < need and not exhausted:
+        # Siempre más de lo ya pedido (los duplicados pueden dejar la lista algo más corta)
+        limit = next((s for s in _SEARCH_STEPS if s >= need and s > fetched), SEARCH_MAX)
+        raw = _get_ytmusic().search(query, filter=SEARCH_CATEGORIES[category], limit=limit)
+        exhausted = len(raw) < limit or limit >= SEARCH_MAX
+        items, seen = [], set()
+        for r in raw:
+            formatted = _format_any(r)
+            k = _item_key(formatted or {})
+            if formatted is None or k is None or k in seen:
+                continue
+            seen.add(k)
+            items.append(formatted)
+        with _search_lock:
+            _search_cache[key] = (now, items, exhausted, limit)
+            if len(_search_cache) > 200:
+                for k, _ in sorted(_search_cache.items(), key=lambda kv: kv[1][0])[:50]:
+                    _search_cache.pop(k, None)
+    chunk = items[offset:offset + page]
+    # Si YouTube devolvió todo lo pedido puede haber más (la siguiente petición pedirá más)
+    has_more = len(items) > offset + page or not exhausted
+    return {
+        "results": chunk,
+        "category": category,
+        "query": query,
+        "offset": offset,
+        "nextOffset": offset + len(chunk) if has_more and chunk else None,
+        "hasMore": bool(has_more and chunk),
+    }
+
+
 def get_history() -> list[dict]:
     tracks = []
     for t in _get_ytmusic(require_auth=True).get_history():
