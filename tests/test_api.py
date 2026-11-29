@@ -91,7 +91,7 @@ def test_jobs_endpoints(app_env, monkeypatch):
         calls.append(video_id)
         return p, f"[Live] Canción {video_id}.mp3"
 
-    monkeypatch.setattr(jobs, "download_as_mp3", fake_mp3)
+    monkeypatch.setattr(jobs, "download_track", fake_mp3)
     body = {"playlist_name": "Test", "tracks": [{"videoId": "aaaaaaaaaaa", "title": "A"},
                                                  {"videoId": "bbbbbbbbbbb", "title": "B"},
                                                  {"videoId": "aaaaaaaaaaa", "title": "A"}]}

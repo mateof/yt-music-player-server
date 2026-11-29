@@ -91,7 +91,7 @@ def test_schedules_crud_and_run(client, monkeypatch):
         open(p, "wb").write(b"x")
         return p, f"{video_id}.mp3"
 
-    monkeypatch.setattr(jobs, "download_as_mp3", fake_mp3)
+    monkeypatch.setattr(jobs, "download_track", fake_mp3)
     monkeypatch.setattr(jobs, "_store_loudness", lambda v: None)
     r = c.post("/api/schedules", json={"type": "podcast", "source_id": "MPSP1", "name": "Pod",
                                        "interval_hours": 12}, headers=ADMIN)
@@ -133,7 +133,7 @@ def test_jobs_persist_and_resume(client, monkeypatch):
         calls.append(video_id)
         return p, f"{video_id}.mp3"
 
-    monkeypatch.setattr(jobs, "download_as_mp3", fake_mp3)
+    monkeypatch.setattr(jobs, "download_track", fake_mp3)
     monkeypatch.setattr(jobs, "_store_loudness", lambda v: None)
     assert jobs.resume_pending() == 1
     jobs._executor.submit(lambda: None).result(timeout=10)

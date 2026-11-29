@@ -18,7 +18,12 @@ _cache: dict[tuple[str, tuple[str, ...]], tuple[float, list[dict]]] = {}
 _lock = threading.Lock()
 
 SERVER_KEY = "server"
-SERVER_DEFAULTS = {"sponsorblock_downloads": True, "default_country": "ZZ", "write_m3u": True}
+SERVER_DEFAULTS = {
+    "sponsorblock_downloads": True, "default_country": "ZZ", "write_m3u": True,
+    # Descargas al servidor (1.4.3): formato, bitrate (si el formato lo admite) y canciones a la vez
+    "download_format": "mp3", "download_bitrate": 320, "parallel_downloads": 2,
+}
+MAX_PARALLEL_DOWNLOADS = 4
 
 
 def server_settings() -> dict:
@@ -32,6 +37,20 @@ def save_server_settings(changes: dict) -> dict:
         current["sponsorblock_downloads"] = bool(changes["sponsorblock_downloads"])
     if changes.get("write_m3u") is not None:
         current["write_m3u"] = bool(changes["write_m3u"])
+    if changes.get("download_format") is not None or changes.get("download_bitrate") is not None:
+        from services.downloader import DOWNLOAD_FORMATS, resolve_format
+
+        fmt = changes.get("download_format", current["download_format"])
+        if fmt not in DOWNLOAD_FORMATS:
+            raise ValueError("download_format debe ser " + ", ".join(DOWNLOAD_FORMATS))
+        bitrate = changes.get("download_bitrate", current["download_bitrate"])
+        if changes.get("download_bitrate") is not None and DOWNLOAD_FORMATS[fmt]["bitrates"]                 and bitrate not in DOWNLOAD_FORMATS[fmt]["bitrates"]:
+            raise ValueError("Bitrate no válido para " + fmt)
+        fmt, bitrate = resolve_format(fmt, bitrate)
+        current["download_format"] = fmt
+        current["download_bitrate"] = bitrate
+    if changes.get("parallel_downloads") is not None:
+        current["parallel_downloads"] = max(1, min(MAX_PARALLEL_DOWNLOADS, int(changes["parallel_downloads"])))
     if changes.get("default_country"):
         code = str(changes["default_country"]).upper()[:2]
         if not code.isalpha():

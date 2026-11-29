@@ -7,7 +7,7 @@ Backend API to interact with YouTube Music. Search songs, stream audio, manage p
 - Search songs, podcasts and episodes; artist and album pages; radio (similar songs); lyrics (synced when available)
 - Fast audio streaming with HTTP `Range` support (seek works on every browser, including Safari/iOS)
 - Disk cache with retention days and size limit, plus `prefetch` to prepare the next song of a queue
-- Download songs as MP3 (320 kbps) with ID3 tags (title, artist, album, year) and cover art
+- Download songs with tags (title, artist, album, year) and cover art as MP3 (128–320 kbps), AAC (96–256 kbps) or the original AAC/Opus stream without re-encoding (*Settings → Server*), several at once
 - User library: playlists, liked songs, like/unlike, create/delete playlists, add/remove songs
 - Subscribed podcasts and channels
 - Background playlist downloads to the server with progress, cancellation and incremental sync
@@ -93,7 +93,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 | `ALLOW_OPEN_PUBLIC` | *(empty)* | Without `API_TOKEN` the API only answers the local network; `1` opens it to anyone (not recommended). |
 | `ENABLE_DOCS` | *(empty)* | `1` publishes `/docs`, `/redoc` and `/openapi.json` (off by default). |
 | `MAX_BODY_MB` | `16` | Maximum request body (backup uploads allow 1.1 GB, Subsonic 1 MB). |
-| `MAX_PARALLEL_MP3` | `3` | MP3 conversions running at once. |
+| `MAX_PARALLEL_MP3` | `4` | Audio conversions (any format) running at once. Server playlist downloads also follow *Settings → Server → Songs at once* (1–4, default 2). |
 
 ### Security
 
@@ -181,7 +181,7 @@ With `ENABLE_DOCS=1`:
 | `GET /api/radio/{videoId}` · `GET /api/lyrics/{videoId}` | Similar songs / lyrics |
 | `GET /api/stream/{videoId}` | Audio stream (Range) |
 | `POST /api/prefetch/{videoId}` | Warm up a song in the cache |
-| `GET /api/download/{videoId}` | MP3 with tags and cover |
+| `GET /api/download/{videoId}` | Audio in the server download format (MP3 320 kbps by default) with tags and cover |
 | `GET /api/library/playlists` · `GET /api/library/liked-songs` | User library |
 | `POST /api/library/rate/{videoId}` | Like / dislike / clear |
 | `DELETE /api/library/playlist/{id}/songs/{videoId}` | Remove a song from a playlist |

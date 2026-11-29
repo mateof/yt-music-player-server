@@ -179,35 +179,79 @@ def _sponsorblock_enabled() -> bool:
         return False
 
 
-# Conversiones a MP3 a la vez (ffmpeg usa mucha CPU): el resto espera su turno
-_mp3_slots = threading.BoundedSemaphore(int(os.getenv("MAX_PARALLEL_MP3", "3") or 3))
+# Formatos de descarga al servidor (Ajustes → Servidor). YouTube sirve AAC ~128 kbps (m4a) y
+# Opus ~130-160 kbps: «m4a» y «opus» lo guardan tal cual (sin recodificar, sin pérdida extra);
+# «mp3» y «aac» recodifican al bitrate elegido (subirlo no añade calidad, solo tamaño).
+DOWNLOAD_FORMATS = {
+    "mp3": {"codec": "mp3", "source": "bestaudio/best", "ext": "mp3",
+            "bitrates": (128, 160, 192, 256, 320), "default": 320},
+    "aac": {"codec": "aac", "source": "bestaudio[acodec=opus]/bestaudio/best", "ext": "m4a",
+            "bitrates": (96, 128, 160, 192, 256), "default": 192},
+    "m4a": {"codec": "m4a", "source": "bestaudio[ext=m4a]/bestaudio/best", "ext": "m4a",
+            "bitrates": (), "default": None},
+    "opus": {"codec": "opus", "source": "bestaudio[acodec=opus]/bestaudio/best", "ext": "opus",
+             "bitrates": (), "default": None},
+}
+DEFAULT_FORMAT = "mp3"
 
 
-def download_as_mp3(video_id: str, sponsorblock: bool | None = None) -> tuple[str, str]:
+def resolve_format(fmt: str | None = None, bitrate: int | None = None) -> tuple[str, int | None]:
+    """(formato, bitrate) válidos; por defecto, los del ajuste del servidor."""
+    if fmt is None:
+        try:
+            from services.sponsorblock import server_settings
+
+            settings = server_settings()
+            fmt, bitrate = settings["download_format"], settings["download_bitrate"]
+        except Exception:
+            fmt, bitrate = DEFAULT_FORMAT, None
+    spec = DOWNLOAD_FORMATS.get(fmt) or DOWNLOAD_FORMATS[DEFAULT_FORMAT]
+    fmt = fmt if fmt in DOWNLOAD_FORMATS else DEFAULT_FORMAT
+    if not spec["bitrates"]:
+        return fmt, None
+    return fmt, bitrate if bitrate in spec["bitrates"] else spec["default"]
+
+
+def format_label(fmt: str, bitrate: int | None) -> str:
+    return f"{fmt} {bitrate} kbps" if bitrate else f"{fmt} (original)"
+
+
+# Conversiones a la vez (ffmpeg usa mucha CPU): el resto espera su turno
+_mp3_slots = threading.BoundedSemaphore(int(os.getenv("MAX_PARALLEL_MP3", "4") or 4))
+
+
+def download_track(video_id: str, sponsorblock: bool | None = None,
+                   fmt: str | None = None, bitrate: int | None = None) -> tuple[str, str]:
+    """Descarga `video_id` en el formato del servidor (o el indicado) con etiquetas y carátula.
+
+    Devuelve (ruta_temporal, nombre_sugerido). El llamador borra la carpeta con cleanup_temp.
+    """
     if not _mp3_slots.acquire(timeout=300):
         raise RuntimeError("El servidor está ocupado convirtiendo otras canciones; inténtalo en un rato")
     try:
-        return _download_as_mp3(video_id, sponsorblock)
+        return _download_track(video_id, sponsorblock, *resolve_format(fmt, bitrate))
     finally:
         _mp3_slots.release()
 
 
-def _download_as_mp3(video_id: str, sponsorblock: bool | None = None) -> tuple[str, str]:
-    """Descarga y convierte a MP3 320 kbps con etiquetas ID3 y carátula.
+def download_as_mp3(video_id: str, sponsorblock: bool | None = None) -> tuple[str, str]:
+    """Compatibilidad: MP3 320 kbps."""
+    return download_track(video_id, sponsorblock, "mp3", 320)
 
-    Si `sponsorblock` (por defecto, el ajuste del servidor) elimina las partes
-    no musicales (categoría music_offtopic de SponsorBlock).
 
-    Devuelve (ruta_temporal, nombre_sugerido). El llamador debe borrar el
-    directorio padre de la ruta cuando termine.
-    """
+def _download_track(video_id: str, sponsorblock: bool | None, fmt: str, bitrate: int | None) -> tuple[str, str]:
+    """Si `sponsorblock` (por defecto, el ajuste del servidor) elimina las partes no
+    musicales (categoría music_offtopic de SponsorBlock)."""
     if sponsorblock is None:
         sponsorblock = _sponsorblock_enabled()
+    spec = DOWNLOAD_FORMATS[fmt]
+    label = format_label(fmt, bitrate)
     temp_dir = _tmp_dir()
     op = activity.start("mp3", video_id)
+    op.detail = label
     opts = {
         **_BASE_OPTS,
-        "format": "bestaudio/best",
+        "format": spec["source"],
         "progress_hooks": [activity.progress_hook(op)],
         "postprocessor_hooks": [activity.postprocessor_hook(op)],
         "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
@@ -227,7 +271,8 @@ def _download_as_mp3(video_id: str, sponsorblock: bool | None = None) -> tuple[s
                 [{"key": "SponsorBlock", "categories": ["music_offtopic"], "when": "after_filter"}]
                 if sponsorblock else []
             ),
-            {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"},
+            {"key": "FFmpegExtractAudio", "preferredcodec": spec["codec"],
+             "preferredquality": str(bitrate) if bitrate else None},
             *(
                 [{"key": "ModifyChapters", "remove_sponsor_segments": ["music_offtopic"]}]
                 if sponsorblock else []
@@ -249,20 +294,21 @@ def _download_as_mp3(video_id: str, sponsorblock: bool | None = None) -> tuple[s
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
 
-    mp3 = next((f for f in os.listdir(temp_dir) if f.endswith(".mp3")), None)
-    if not mp3:
+    ext = "." + spec["ext"]
+    audio = next((f for f in os.listdir(temp_dir) if f.endswith(ext) and ".orig." not in f), None)
+    if not audio:
         shutil.rmtree(temp_dir, ignore_errors=True)
-        error = RuntimeError("No se pudo convertir a MP3. Comprueba que ffmpeg está instalado.")
+        error = RuntimeError(f"No se pudo convertir a {spec['ext'].upper()}. Comprueba que ffmpeg está instalado.")
         activity.fail(op, error)
         raise error
-    activity.finish(op, detail="mp3 320 kbps")
+    activity.finish(op, detail=label)
 
     title = info.get("title") or video_id
     artist = info.get("artist") or info.get("creator") or ""
     if isinstance(artist, list):
         artist = ", ".join(artist)
-    filename = sanitize_filename(f"{artist} - {title}" if artist else title) + ".mp3"
-    return os.path.join(temp_dir, mp3), filename
+    filename = sanitize_filename(f"{artist} - {title}" if artist else title) + ext
+    return os.path.join(temp_dir, audio), filename
 
 
 def cleanup_temp(path: str) -> None:
