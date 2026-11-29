@@ -91,7 +91,7 @@ def _fingerprint_wav(wav: Path) -> str:
         if fp.returncode == 0:
             return json.loads(fp.stdout)["fingerprint"]
     fp = subprocess.run(
-        ["ffmpeg", "-loglevel", "error", "-i", str(wav), "-f", "chromaprint", "-fp_format", "base64", "-"],
+        ["ffmpeg", "-loglevel", "error", "-protocol_whitelist", "file", "-i", str(wav), "-f", "chromaprint", "-fp_format", "base64", "-"],
         capture_output=True, timeout=60,
     )
     out = fp.stdout.decode("ascii", "ignore").strip()
@@ -107,7 +107,7 @@ def fingerprint(audio: bytes, suffix: str = ".webm") -> tuple[int, str]:
         wav = Path(tmp) / "out.wav"
         src.write_bytes(audio)
         conv = subprocess.run(
-            ["ffmpeg", "-loglevel", "error", "-y", "-i", str(src), "-t", str(MAX_SECONDS), "-ac", "1",
+            ["ffmpeg", "-loglevel", "error", "-protocol_whitelist", "file", "-y", "-i", str(src), "-t", str(MAX_SECONDS), "-ac", "1",
              "-ar", "44100", str(wav)],
             capture_output=True, timeout=60,
         )

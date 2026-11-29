@@ -215,7 +215,14 @@ def status() -> dict:
         "errors": recent_errors(),
         "backups": backups.summary(),
         "restart_required": _update["restart_required"] or backups.pending_file().exists(),
+        "security": _security(),
     }
+
+
+def _security() -> dict:
+    from services import hardening
+
+    return hardening.summary()
 
 
 # ---------- actualizar yt-dlp (pip --target userdata/_pylib) ----------

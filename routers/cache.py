@@ -1,8 +1,9 @@
 """Gestión de la caché de audio."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+from security import require_admin
 from services.cache import (
     cleanup_cache,
     clear_cache,
@@ -25,7 +26,7 @@ def get_settings():
     return get_cache_settings()
 
 
-@router.post("/settings")
+@router.post("/settings", dependencies=[Depends(require_admin)])
 def update_settings(request: CacheSettingsRequest):
     return {"success": True, "settings": save_cache_settings(request.model_dump(exclude_none=True))}
 
@@ -35,13 +36,13 @@ def get_stats():
     return {**get_cache_stats(), "settings": get_cache_settings()}
 
 
-@router.post("/cleanup")
+@router.post("/cleanup", dependencies=[Depends(require_admin)])
 def run_cleanup():
     result = cleanup_cache()
     return {"success": True, "message": f"Limpieza completada: {result['deleted']} archivos eliminados", **result}
 
 
-@router.delete("/clear")
+@router.delete("/clear", dependencies=[Depends(require_admin)])
 def run_clear():
     result = clear_cache()
     return {"success": True, "message": f"Caché limpiada: {result['deleted']} archivos eliminados", **result}

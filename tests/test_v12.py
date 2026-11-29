@@ -302,11 +302,14 @@ def test_subsonic_youtube_playlists(client, monkeypatch):
 
     asked = []
 
-    def fake_get(url):
-        asked.append(url)
-        return httpx.Response(200, content=b"img", headers={"content-type": "image/jpeg"}, request=httpx.Request("GET", url))
+    from contextlib import contextmanager
 
-    monkeypatch.setattr(subsonic._cover_http, "get", fake_get)
+    @contextmanager
+    def fake_stream(method, url):
+        asked.append(url)
+        yield httpx.Response(200, content=b"img", headers={"content-type": "image/jpeg"}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(subsonic._cover_http, "stream", fake_stream)
     r = c.get("/rest/getCoverArt", params={**base, "id": "yt-abcdefghijk"})
     assert r.status_code == 200 and r.content == b"img" and asked[-1].endswith("=w544-h544-l90-rj")
     assert c.get("/rest/getCoverArt", params={**base, "id": "ytpl-PL1"}).content == b"img"

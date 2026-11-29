@@ -179,7 +179,20 @@ def _sponsorblock_enabled() -> bool:
         return False
 
 
+# Conversiones a MP3 a la vez (ffmpeg usa mucha CPU): el resto espera su turno
+_mp3_slots = threading.BoundedSemaphore(int(os.getenv("MAX_PARALLEL_MP3", "3") or 3))
+
+
 def download_as_mp3(video_id: str, sponsorblock: bool | None = None) -> tuple[str, str]:
+    if not _mp3_slots.acquire(timeout=300):
+        raise RuntimeError("El servidor está ocupado convirtiendo otras canciones; inténtalo en un rato")
+    try:
+        return _download_as_mp3(video_id, sponsorblock)
+    finally:
+        _mp3_slots.release()
+
+
+def _download_as_mp3(video_id: str, sponsorblock: bool | None = None) -> tuple[str, str]:
     """Descarga y convierte a MP3 320 kbps con etiquetas ID3 y carátula.
 
     Si `sponsorblock` (por defecto, el ajuste del servidor) elimina las partes

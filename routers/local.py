@@ -7,12 +7,12 @@ import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from config import AUDIO_EXTENSIONS, DATA_DIR, INTERNAL_DIRS, content_type_for
-from security import content_disposition, safe_path
+from security import content_disposition, require_admin, safe_path
 from services import feeds, local_library
 from services.cache import format_size
 from services.jobs import MANIFEST
@@ -206,7 +206,7 @@ def download_playlist_zip(playlist_name: str):
     )
 
 
-@router.delete("/playlist/{playlist_name}")
+@router.delete("/playlist/{playlist_name}", dependencies=[Depends(require_admin)])
 async def delete_local_playlist(playlist_name: str):
     folder = _playlist_dir(playlist_name)
     try:
@@ -218,7 +218,7 @@ async def delete_local_playlist(playlist_name: str):
     return {"success": True, "message": f"Playlist '{playlist_name}' eliminada"}
 
 
-@router.delete("/playlist/{playlist_name}/{filename}")
+@router.delete("/playlist/{playlist_name}/{filename}", dependencies=[Depends(require_admin)])
 def delete_local_file(playlist_name: str, filename: str):
     path = _audio_file(playlist_name, filename)
     try:

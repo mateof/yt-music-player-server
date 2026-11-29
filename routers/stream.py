@@ -7,13 +7,13 @@ import time
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from config import content_type_for
-from security import content_disposition, validate_video_id
+from security import content_disposition, per_user_limit, validate_video_id
 from services import activity
 from services.cache import ensure_cached, get_cache_settings, get_cached_path, is_filling
 from services.downloader import (
@@ -24,6 +24,7 @@ from services.downloader import (
     get_audio_stream_url,
     invalidate_stream_url,
 )
+from services.ratelimit import RateLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +37,17 @@ _PASSTHROUGH_HEADERS = ("content-length", "content-range", "accept-ranges", "las
 _http = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=60.0), follow_redirects=True)
 
 
+# Descargas a la caché en paralelo (precargas incluidas): más saturan la CPU y YouTube nos limita
+MAX_PARALLEL_FILLS = 6
+_prefetch_limit = [Depends(per_user_limit(RateLimiter(120, 60)))]
+_heavy_limit = [Depends(per_user_limit(RateLimiter(20, 60)))]
+
+
 def _fill_cache_background(video_id: str) -> None:
     if not get_cache_settings()["enabled"] or is_filling(video_id):
+        return
+    if sum(1 for t in threading.enumerate() if t.name.startswith("cache-")) >= MAX_PARALLEL_FILLS:
+        logger.info("Caché: %s no se precarga (ya hay %d descargas en curso)", video_id, MAX_PARALLEL_FILLS)
         return
     threading.Thread(
         target=ensure_cached, args=(video_id, download_audio_to), daemon=True, name=f"cache-{video_id}"
@@ -244,7 +254,7 @@ def video_activity(video_id: str):
     return out
 
 
-@router.post("/activity/{video_id}/check")
+@router.post("/activity/{video_id}/check", dependencies=_heavy_limit)
 def check_video(video_id: str):
     """Prueba la extracción ahora (sin usar la URL guardada) y devuelve el resultado."""
     validate_video_id(video_id)
@@ -259,7 +269,7 @@ def check_video(video_id: str):
             "duration": info.get("duration"), "cached": bool(get_cached_path(video_id))}
 
 
-@router.post("/prefetch/{video_id}", status_code=202)
+@router.post("/prefetch/{video_id}", status_code=202, dependencies=_prefetch_limit)
 def prefetch(video_id: str):
     """Prepara una canción (p. ej. la siguiente de la cola): extrae la URL y la descarga a la caché.
 
@@ -270,7 +280,9 @@ def prefetch(video_id: str):
     if get_cached_path(video_id):
         return {"status": "cached"}
     if not get_cache_settings()["enabled"]:
-        threading.Thread(target=_safe_extract, args=(video_id,), daemon=True).start()
+        if sum(1 for t in threading.enumerate() if t.name.startswith("extract-")) >= MAX_PARALLEL_FILLS:
+            return {"status": "busy"}
+        threading.Thread(target=_safe_extract, args=(video_id,), daemon=True, name=f"extract-{video_id}").start()
         return {"status": "extracting"}
     _fill_cache_background(video_id)
     return {"status": "queued"}
@@ -290,7 +302,7 @@ def get_stream_info(video_id: str):
     return {k: info[k] for k in ("url", "contentType", "duration", "title")}
 
 
-@router.get("/download/{video_id}")
+@router.get("/download/{video_id}", dependencies=_heavy_limit)
 def download_audio(video_id: str, background_tasks: BackgroundTasks):
     """MP3 320 kbps con etiquetas ID3 y carátula. Requiere ffmpeg."""
     validate_video_id(video_id)

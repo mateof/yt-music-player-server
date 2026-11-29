@@ -351,7 +351,8 @@ _yt_lock = threading.Lock()
 _yt_lists: dict[str, tuple[float, list[dict]]] = {}
 _yt_songs: "OrderedDict[str, dict]" = OrderedDict()
 _yt_thumbs: dict[str, str] = {}
-_cover_http = httpx.Client(timeout=15, follow_redirects=True)
+_cover_http = httpx.Client(timeout=15, follow_redirects=False)
+_MAX_COVER = 5 * 1024 * 1024
 
 
 def _remember_song(song: dict) -> None:
@@ -705,12 +706,19 @@ def _yt_cover(cover_id: str) -> Response:
     if not url or not _COVER_HOSTS.match(url):
         raise SubsonicError(70, "Carátula no encontrada")
     try:
-        r = _cover_http.get(_hires(url))
-        r.raise_for_status()
+        with _cover_http.stream("GET", _hires(url)) as r:
+            r.raise_for_status()
+            content = b""
+            for chunk in r.iter_bytes():
+                content += chunk
+                if len(content) > _MAX_COVER:
+                    raise SubsonicError(70, "Carátula no encontrada")
+            ctype = r.headers.get("content-type", "image/jpeg")
     except httpx.HTTPError:
         raise SubsonicError(70, "Carátula no encontrada")
-    return Response(content=r.content, media_type=r.headers.get("content-type", "image/jpeg"),
-                    headers={"Cache-Control": "private, max-age=86400"})
+    if not ctype.startswith("image/"):
+        raise SubsonicError(70, "Carátula no encontrada")
+    return Response(content=content, media_type=ctype, headers={"Cache-Control": "private, max-age=86400"})
 
 
 # ---------- métodos ----------
@@ -992,10 +1000,14 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
 
 @router.api_route("/rest/{method}", methods=["GET", "POST"])
 async def subsonic(method: str, request: Request):
+    from services import hardening
+    from services.ratelimit import client_ip
+
     params = dict(request.query_params)
-    if request.method == "POST":
+    # Solo formularios simples (sin ficheros): nadie puede subir nada antes de autenticarse
+    if request.method == "POST" and request.headers.get("content-type", "").startswith("application/x-www-form-urlencoded"):
         try:
-            form = await request.form()
+            form = await request.form(max_files=0, max_fields=200)
             params.update({k: v for k, v in form.items() if isinstance(v, str)})
         except Exception:
             pass
@@ -1003,6 +1015,8 @@ async def subsonic(method: str, request: Request):
     try:
         user = _authenticate(params)
     except SubsonicError as e:
+        if e.code in (40, 41, 44):
+            hardening.record_auth_failure(client_ip(request), "subsonic")
         return _error(params, e.code, e.message)
     set_current_user(user)
     from fastapi.concurrency import run_in_threadpool

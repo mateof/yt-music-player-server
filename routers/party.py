@@ -2,10 +2,10 @@
 
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from security import validate_video_id
+from security import safe_image_url, validate_video_id
 from services import party, ratelimit, users
 
 router = APIRouter(prefix="/api/party", tags=["party"])
@@ -18,10 +18,15 @@ read_limit = [Depends(ratelimit.limit(_read_limiter))]
 write_limit = [Depends(ratelimit.limit(_read_limiter)), Depends(ratelimit.limit(_write_limiter))]
 
 
-def _call(fn, *args):
+def _call(fn, *args, request: Request | None = None):
     try:
         return fn(*args)
     except party.PartyError as e:
+        if e.status == 404 and request is not None:
+            from services import hardening
+            from services.ratelimit import client_ip
+
+            hardening.record_auth_failure(client_ip(request), "party")
         raise HTTPException(status_code=e.status, detail=e.detail)
 
 
@@ -81,13 +86,13 @@ class VoteBody(BaseModel):
 
 
 @public_router.get("/{code}", dependencies=read_limit)
-def get_party(code: str, x_guest_id: Optional[str] = Header(None)):
-    return _call(party.get_public, code, x_guest_id)
+def get_party(code: str, request: Request, x_guest_id: Optional[str] = Header(None)):
+    return _call(party.get_public, code, x_guest_id, request=request)
 
 
 @public_router.post("/{code}/join", dependencies=write_limit)
-def join_party(code: str, body: JoinBody):
-    return {"guest_id": _call(party.join, code, body.name)}
+def join_party(code: str, body: JoinBody, request: Request):
+    return {"guest_id": _call(party.join, code, body.name, request=request)}
 
 
 @public_router.get("/{code}/search", dependencies=write_limit)
@@ -110,7 +115,9 @@ def search_party(code: str, q: str = Query(..., min_length=1, max_length=200)):
 @public_router.post("/{code}/tracks", dependencies=write_limit)
 def add_track(code: str, body: AddTrackBody, x_guest_id: Optional[str] = Header(None)):
     validate_video_id(body.videoId)
-    return _call(party.add_track, code, x_guest_id, body.model_dump())
+    data = body.model_dump()
+    data["thumbnail"] = safe_image_url(data.get("thumbnail"))
+    return _call(party.add_track, code, x_guest_id, data)
 
 
 @public_router.post("/{code}/tracks/{item_id}/vote", dependencies=write_limit)

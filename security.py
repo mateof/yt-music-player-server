@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from fastapi import HTTPException, Request
 
@@ -15,23 +15,62 @@ async def require_api_key(request: Request):
     Es async para que el usuario (contextvar) se propague a los endpoints
     síncronos que FastAPI ejecuta en el threadpool.
     """
-    from services import users
+    from services import hardening, media_tokens, users
+    from services.ratelimit import client_ip
 
-    provided = request.headers.get("x-api-key") or request.query_params.get("api_key") or ""
-    user = users.resolve_token(provided)
+    ip = client_ip(request)
+    header = request.headers.get("x-api-key") or ""
+    query = request.query_params.get("api_key") or ""
+    provided = header or query
+    if not header and query and media_tokens.is_media_token(query):
+        # Token de medios: solo audio/carátulas/descargas, caduca y no sirve para nada más
+        user = media_tokens.verify(query, request.method, request.url.path)
+    else:
+        user = users.resolve_token(provided)
     if user is None:
+        if provided:
+            hardening.record_auth_failure(ip, "api")
         raise HTTPException(status_code=401, detail="API key inválida o ausente")
+    if provided:
+        hardening.auth_guard.success(ip)
     request.state.user = user
     users.set_current_user(user)
     return user
 
 
 def require_admin(request: Request) -> None:
-    from services import users
-
-    user = getattr(request.state, "user", None) or users.current_user()
+    user = getattr(request.state, "user", None)
+    if user is None:  # nunca se debe llegar aquí sin require_api_key
+        raise HTTPException(status_code=401, detail="API key inválida o ausente")
     if not user.is_admin:
         raise HTTPException(status_code=403, detail="Se requieren permisos de administrador")
+
+
+def per_user_limit(limiter):
+    """Dependencia: límite de peticiones por usuario (para lo que lanza yt-dlp o ffmpeg)."""
+
+    def _dep(request: Request) -> None:
+        user = getattr(request.state, "user", None)
+        if not limiter.hit(user.id if user else "anon"):
+            raise HTTPException(status_code=429, detail="Demasiadas peticiones, espera un momento")
+
+    return _dep
+
+
+_IMAGE_HOSTS = re.compile(r"(^|\.)(ytimg\.com|googleusercontent\.com|ggpht\.com|youtube\.com)$")
+
+
+def safe_image_url(url: str | None) -> str | None:
+    """Miniatura solo si es https de YouTube/Google (evita que un invitado meta URLs de rastreo)."""
+    if not url:
+        return None
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or not _IMAGE_HOSTS.search(parsed.hostname or ""):
+        return None
+    return url
 
 
 def validate_video_id(video_id: str) -> str:
