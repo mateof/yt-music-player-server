@@ -338,19 +338,24 @@ def rate_song(video_id: str, rating: str) -> dict:
 # ============ Podcasts y canales ============
 
 
-def get_podcast_details(podcast_id: str) -> dict:
+def get_podcast_details(podcast_id: str, all_episodes: bool = False) -> dict:
+    """Podcast o canal con sus episodios.
+
+    Por defecto, los primeros (~100 de un podcast, ~10 de un canal), que es lo que pinta la
+    web antes de paginar. Con `all_episodes` (clientes Subsonic, que no paginan), todos.
+    """
     yt = _get_ytmusic()
     if podcast_id.startswith("UC"):
         try:
-            return _get_channel_as_podcast(yt, podcast_id)
+            return _get_channel_as_podcast(yt, podcast_id, all_episodes)
         except Exception as e:
             logger.debug("No es un canal (%s), probando como podcast", e)
 
     try:
-        podcast = yt.get_podcast(podcast_id)
+        podcast = yt.get_podcast(podcast_id, limit=None if all_episodes else 100)
     except Exception:
         if "UC" in podcast_id:
-            return _get_channel_as_podcast(yt, podcast_id)
+            return _get_channel_as_podcast(yt, podcast_id, all_episodes)
         raise
 
     author = podcast.get("author", {})
@@ -367,19 +372,27 @@ def get_podcast_details(podcast_id: str) -> dict:
     }
 
 
-def _get_channel_as_podcast(yt: YTMusic, channel_id: str) -> dict:
+def _get_channel_as_podcast(yt: YTMusic, channel_id: str, all_episodes: bool = False) -> dict:
     channel = yt.get_channel(channel_id)
     title = channel.get("title", "Unknown Channel")
+    episodes = (channel.get("episodes") or {}).get("results", [])
+    params = (channel.get("episodes") or {}).get("params")
+    if all_episodes and params:
+        # La pestaña «Episodios» del canal trae la lista completa (la portada, solo ~10)
+        try:
+            result = yt.get_channel_episodes(channel_id, params=params)
+            items = result if isinstance(result, list) else result.get("results", [])
+            if len(items) > len(episodes):
+                episodes = items
+        except Exception as e:
+            logger.info("Episodios del canal %s: %s", channel_id, e)
     return {
         "podcastId": channel_id,
         "title": title,
         "author": title,
         "description": channel.get("description", ""),
         "thumbnail": _thumb(channel),
-        "episodes": [
-            _format_channel_episode(ep, title)
-            for ep in (channel.get("episodes") or {}).get("results", [])
-        ],
+        "episodes": [_format_channel_episode(ep, title) for ep in episodes],
         # Podcasts del canal (p. ej. el que tiene la lista completa de episodios)
         "podcasts": [p["browseId"] for p in (channel.get("podcasts") or {}).get("results", []) if p.get("browseId")],
         "type": "channel",

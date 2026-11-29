@@ -512,6 +512,10 @@ POD_PREFIX = "ytpod-"
 PODS_DIR = "ytpods"
 PODS_DIR_NAME = "Podcasts y canales"
 _POD_TTL = 15 * 60
+# Fecha y duración exactas (una consulta a YouTube por episodio): solo de los más recientes;
+# los antiguos de podcasts con miles de episodios se quedan con lo que da la lista.
+_META_PER_SHOW = 300
+_META_PER_LIST = 50
 _POD_WORKERS = 6
 
 _pod_lists: dict[str, tuple[float, list[dict]]] = {}
@@ -574,7 +578,7 @@ def _yt_show(show_id: str) -> dict:
         if hit and now - hit[0] < _POD_TTL:
             return hit[1]
     try:
-        data = ytm.get_podcast_details(show_id)
+        data = ytm.get_podcast_details(show_id, all_episodes=True)
     except Exception as e:
         logger.info("Subsonic: podcast %s: %s", show_id, e)
         if hit:
@@ -584,7 +588,7 @@ def _yt_show(show_id: str) -> dict:
     pods = data.get("podcasts") or []
     if data.get("type") == "channel" and len(pods) == 1:
         try:
-            pod = ytm.get_podcast_details(pods[0])
+            pod = ytm.get_podcast_details(pods[0], all_episodes=True)
             if len(pod.get("episodes") or []) >= len(data.get("episodes") or []):
                 data = {**data, "episodes": pod["episodes"], "description": data.get("description") or pod.get("description"),
                         "thumbnail": data.get("thumbnail") or pod.get("thumbnail")}
@@ -739,13 +743,13 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
             show_id = params["id"].removeprefix(POD_PREFIX)
             show = _find_show(show_id, user)
             detail = _yt_show(show_id)
-            _ensure_meta(_episode_ids(detail), wait=30)
+            _ensure_meta(_episode_ids(detail, _META_PER_SHOW), wait=30)
             return _respond(params, {"podcasts": {"channel": [_channel(show, detail)]}})
         shows = _yt_shows(user)
         if include:
             details = _shows_with_details(shows)
             _ensure_meta([v for _, d, _ in details for v in _episode_ids(d, 3)], wait=60)
-            _ensure_meta([v for _, d, _ in details for v in _episode_ids(d)])
+            _ensure_meta([v for _, d, _ in details for v in _episode_ids(d, _META_PER_LIST)])
             channels = [_channel(sh, d, err) for sh, d, err in details]
         else:
             channels = [_channel(sh) for sh in shows]
@@ -847,7 +851,7 @@ def _handle(method: str, params: dict, user: User, request: Request) -> Response
         if dir_id.startswith(POD_PREFIX):
             show_id = dir_id[len(POD_PREFIX):]
             detail = _yt_show(show_id)
-            _ensure_meta(_episode_ids(detail), wait=30)
+            _ensure_meta(_episode_ids(detail, _META_PER_SHOW), wait=30)
             title = detail.get("title") or _find_show(show_id, user).get("title") or ""
             episodes = [_episode(e, show_id, title) for e in detail.get("episodes") or [] if e.get("videoId")]
             return _respond(params, {"directory": {"id": dir_id, "parent": PODS_DIR, "name": title, "child": episodes}})
