@@ -1,0 +1,1105 @@
+{
+"contents": {
+"singleColumnBrowseResultsRenderer": {
+"tabs": [
+{
+"tabRenderer": {
+"content": {
+"sectionListRenderer": {
+"contents": [
+{
+"musicCarouselShelfRenderer": {
+"header": {
+"musicCarouselShelfBasicHeaderRenderer": {
+"title": {
+"runs": [
+{
+"text": "Songs"
+}
+]
+},
+"headerStyle": "MUSIC_CAROUSEL_SHELF_BASIC_HEADER_STYLE_DISPLAY_TWO"
+}
+},
+"contents": [
+{
+"musicResponsiveListItemRenderer": {
+"thumbnail": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://yt3.googleusercontent.com/9U8oOKXg5Q9nsqScuWMyqITQc5VxtHkG8ZbVRWZgpjFuBEcmkn2AvohK-SQWRGuLr3Fa2esEIU79RgOK=w60-h60-l90-rj",
+"width": 60,
+"height": 60
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FIT"
+}
+},
+"flexColumns": [
+{
+"musicResponsiveListItemFlexColumnRenderer": {
+"text": {
+"runs": [
+{
+"text": "Flower In A Hurricane [From GTAVI: Original Score] (feat. King Gizzard & the Lizard Wizard)",
+"navigationEndpoint": {
+"watchEndpoint": {
+"videoId": "JWxoRY7AFSw",
+"playlistId": "RDAMVMJWxoRY7AFSw",
+"params": "wAEB",
+"watchEndpointMusicSupportedConfigs": {
+"watchEndpointMusicConfig": {
+"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+}
+}
+}
+}
+}
+]
+},
+"displayPriority": "MUSIC_RESPONSIVE_LIST_ITEM_COLUMN_DISPLAY_PRIORITY_HIGH"
+}
+},
+{
+"musicResponsiveListItemFlexColumnRenderer": {
+"text": {
+"runs": [
+{
+"text": "Justice",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCcJLC91v0A0iD-CMUWdZkig",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+},
+{
+"text": ", "
+},
+{
+"text": "Tame Impala",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCGz-eguN8tcic5kUG4s1ZgA",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+},
+{
+"text": ", "
+},
+{
+"text": "SZA",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCeKDV9JgivrXehVluw5bKFA",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+},
+{
+"text": " & "
+},
+{
+"text": "Grand Theft Auto VI",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCJ97ksybdciBBv7xsFSK6HA",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+},
+{
+"text": " • "
+},
+{
+"text": "28M views"
+}
+]
+},
+"displayPriority": "MUSIC_RESPONSIVE_LIST_ITEM_COLUMN_DISPLAY_PRIORITY_HIGH"
+}
+},
+{
+"musicResponsiveListItemFlexColumnRenderer": {
+"text": {
+"runs": [
+{
+"text": "Flower In A Hurricane (feat. Tame Impala, SZA, King Gizzard & the Lizard Wizard) [From GTAVI: Original Score]",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "MPREb_AoD8dkgVD8o",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ALBUM"
+}
+}
+}
+}
+}
+]
+},
+"displayPriority": "MUSIC_RESPONSIVE_LIST_ITEM_COLUMN_DISPLAY_PRIORITY_MEDIUM"
+}
+}
+],
+"playlistItemData": {
+"videoId": "JWxoRY7AFSw"
+},
+"flexColumnDisplayStyle": "MUSIC_RESPONSIVE_LIST_ITEM_FLEX_COLUMN_DISPLAY_STYLE_TWO_LINE_STACK",
+"itemHeight": "MUSIC_RESPONSIVE_LIST_ITEM_HEIGHT_MEDIUM_COMPACT"
+}
+},
+{
+"musicResponsiveListItemRenderer": {
+"thumbnail": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://yt3.googleusercontent.com/MjVc50qoqvxgh2Axcechzk8DZQ2wE3SJKYphm4PcPGfsPDcqplJGkTJF8R4Vqqs87WUk9tVRGXyNMLg=w60-h60-l90-rj",
+"width": 60,
+"height": 60
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FIT"
+}
+},
+"flexColumns": [
+{
+"musicResponsiveListItemFlexColumnRenderer": {
+"text": {
+"runs": [
+{
+"text": "Jamaican (Bam Bam)",
+"navigationEndpoint": {
+"watchEndpoint": {
+"videoId": "i34pFNr42mc",
+"playlistId": "RDAMVMi34pFNr42mc",
+"params": "wAEB",
+"watchEndpointMusicSupportedConfigs": {
+"watchEndpointMusicConfig": {
+"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+}
+}
+}
+}
+}
+]
+},
+"displayPriority": "MUSIC_RESPONSIVE_LIST_ITEM_COLUMN_DISPLAY_PRIORITY_HIGH"
+}
+},
+{
+"musicResponsiveListItemFlexColumnRenderer": {
+"text": {
+"runs": [
+{
+"text": "HUGEL",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCO1o6IjIVBcbr_DS1tmarhQ",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+},
+{
+"text": " & "
+},
+{
+"text": "SOLTO (FR)",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCG-CDvK4RJayOmKdj_3sDlg",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+},
+{
+"text": " • "
+},
+{
+"text": "195M views"
+}
+]
+},
+"displayPriority": "MUSIC_RESPONSIVE_LIST_ITEM_COLUMN_DISPLAY_PRIORITY_HIGH"
+}
+},
+{
+"musicResponsiveListItemFlexColumnRenderer": {
+"text": {
+"runs": [
+{
+"text": "Jamaican (Bam Bam)",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "MPREb_W86vwoFX7QI",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ALBUM"
+}
+}
+}
+}
+}
+]
+},
+"displayPriority": "MUSIC_RESPONSIVE_LIST_ITEM_COLUMN_DISPLAY_PRIORITY_MEDIUM"
+}
+}
+],
+"playlistItemData": {
+"videoId": "i34pFNr42mc"
+},
+"flexColumnDisplayStyle": "MUSIC_RESPONSIVE_LIST_ITEM_FLEX_COLUMN_DISPLAY_STYLE_TWO_LINE_STACK",
+"itemHeight": "MUSIC_RESPONSIVE_LIST_ITEM_HEIGHT_MEDIUM_COMPACT"
+}
+}
+],
+"itemSize": "COLLECTION_STYLE_ITEM_SIZE_MEDIUM",
+"numItemsPerColumn": "5"
+}
+},
+{
+"musicCarouselShelfRenderer": {
+"header": {
+"musicCarouselShelfBasicHeaderRenderer": {
+"title": {
+"runs": [
+{
+"text": "Featured playlists"
+}
+]
+},
+"headerStyle": "MUSIC_CAROUSEL_SHELF_BASIC_HEADER_STYLE_DISPLAY_TWO"
+}
+},
+"contents": [
+{
+"musicTwoRowItemRenderer": {
+"thumbnailRenderer": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://yt3.googleusercontent.com/IbSKJjPQRSGF2GAlZV5mhx2VaTIOGhUV2hkEkFZnxYCBiG6L6zV4H6IywBaa-xx4NjgTniEj_VYbeJu6=w226-h226-l90-rj",
+"width": 226,
+"height": 226
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FILL"
+}
+},
+"aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+"title": {
+"runs": [
+{
+"text": "phonk",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "VLRDCLAK5uy_ljm2pVSIkXSIKp1im9yxV0XgLmkBbGR-E",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+}
+}
+}
+}
+}
+]
+},
+"subtitle": {
+"runs": [
+{
+"text": "Eternxlkz"
+},
+{
+"text": ", "
+},
+{
+"text": "Kordhell"
+},
+{
+"text": ", "
+},
+{
+"text": "xxanteria"
+},
+{
+"text": ", "
+},
+{
+"text": "Ariis"
+}
+]
+},
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "VLRDCLAK5uy_ljm2pVSIkXSIKp1im9yxV0XgLmkBbGR-E",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+}
+}
+}
+}
+}
+},
+{
+"musicTwoRowItemRenderer": {
+"thumbnailRenderer": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://yt3.googleusercontent.com/VG8q-vVLEGTzw00nGjR11V8fbw_sr971dDqLkLo78bu1KjL5Cb6YyCOBYVIL3HSGJ31_oxgRf59DvK8U=w226-h226-l90-rj",
+"width": 226,
+"height": 226
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FILL"
+}
+},
+"aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+"title": {
+"runs": [
+{
+"text": "Billion Views Club - EDM",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "VLRDCLAK5uy_kHSavu4ofFfVIOzsA_wa4SuMS3dc76TYQ",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+}
+}
+}
+}
+}
+]
+},
+"subtitle": {
+"runs": [
+{
+"text": "David Guetta"
+},
+{
+"text": ", "
+},
+{
+"text": "Avicii"
+},
+{
+"text": ", "
+},
+{
+"text": "Calvin Harris"
+},
+{
+"text": ", "
+},
+{
+"text": "Clean Bandit"
+}
+]
+},
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "VLRDCLAK5uy_kHSavu4ofFfVIOzsA_wa4SuMS3dc76TYQ",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+}
+}
+}
+}
+}
+},
+{
+"musicTwoRowItemRenderer": {
+"thumbnailRenderer": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://yt3.googleusercontent.com/IbSKJjPQRSGF2GAlZV5mhx2VaTIOGhUV2hkEkFZnxYCBiG6L6zV4H6IywBaa-xx4NjgTniEj_VYbeJu6=w226-h226-l90-rj",
+"width": 226,
+"height": 226
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FILL"
+}
+},
+"aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+"title": {
+"runs": [
+{
+"text": "Sin enlace"
+}
+]
+},
+"subtitle": {
+"runs": [
+{
+"text": "Eternxlkz"
+},
+{
+"text": ", "
+},
+{
+"text": "Kordhell"
+},
+{
+"text": ", "
+},
+{
+"text": "xxanteria"
+},
+{
+"text": ", "
+},
+{
+"text": "Ariis"
+}
+]
+},
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "VLRDCLAK5uy_ljm2pVSIkXSIKp1im9yxV0XgLmkBbGR-E",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+}
+}
+}
+}
+}
+}
+],
+"itemSize": "COLLECTION_STYLE_ITEM_SIZE_MEDIUM",
+"numItemsPerColumn": "2"
+}
+},
+{
+"musicCarouselShelfRenderer": {
+"header": {
+"musicCarouselShelfBasicHeaderRenderer": {
+"title": {
+"runs": [
+{
+"text": "Community playlists"
+}
+]
+},
+"headerStyle": "MUSIC_CAROUSEL_SHELF_BASIC_HEADER_STYLE_DISPLAY_TWO"
+}
+},
+"contents": [
+{
+"musicTwoRowItemRenderer": {
+"thumbnailRenderer": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://yt3.googleusercontent.com/boUuT2G0wsLHpCjfFFRqQUo9j2XWrCDczIVVlYEqs49wo_595rQgxVZs6fw6cwpkYBmeKNV5QEBc=s192",
+"width": 192,
+"height": 192
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FILL"
+}
+},
+"aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+"title": {
+"runs": [
+{
+"text": "Fiesta",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "VLPLtxu485I8f_GMGeo1lgpHnItNl8DpyemT",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+}
+}
+}
+}
+}
+]
+},
+"subtitle": {
+"runs": [
+{
+"text": "Playlist"
+},
+{
+"text": " • "
+},
+{
+"text": "Santiago Báez",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCu2w-9MCqO1_dGoC9O9bkPg",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_USER_CHANNEL"
+}
+}
+}
+}
+},
+{
+"text": " • "
+},
+{
+"text": "641 views"
+}
+]
+},
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "VLPLtxu485I8f_GMGeo1lgpHnItNl8DpyemT",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+}
+}
+}
+},
+"thumbnailCornerOverlay": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://yt3.ggpht.com/ytc/AIdro_meaHh-WrQBz_UMK54xxQZmxoGe21pmvjCjijfsDnIcAiWr=s48-c-k-c0x00000000-no-cc-rj-rp",
+"width": 48,
+"height": 48
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_CIRCLE",
+"onTap": {
+"browseEndpoint": {
+"browseId": "UCu2w-9MCqO1_dGoC9O9bkPg",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_USER_CHANNEL"
+}
+}
+}
+}
+}
+}
+}
+},
+{
+"musicTwoRowItemRenderer": {
+"thumbnailRenderer": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://i.ytimg.com/pl_c/PLaGpZodLFnCSjcJ5M9uSEvoPdEdZd6mjQ/studio_square_thumbnail.jpg?sqp=CMHFstgG-oaymwEKCOIBEOIBIABIWqLzl_8DBgjf44HPBg&rs=AMzJL3kshfR_PAfojxXHxQubDA9VM1AFUA",
+"width": 226,
+"height": 226
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FILL"
+}
+},
+"aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+"title": {
+"runs": [
+{
+"text": "fresh vibes.",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "VLPLaGpZodLFnCSjcJ5M9uSEvoPdEdZd6mjQ",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+}
+}
+}
+}
+}
+]
+},
+"subtitle": {
+"runs": [
+{
+"text": "Playlist"
+},
+{
+"text": " • "
+},
+{
+"text": "dippulol",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCJh0gX96FKGNlyMJqP2ZHaQ",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_USER_CHANNEL"
+}
+}
+}
+}
+},
+{
+"text": " • "
+},
+{
+"text": "783 views"
+}
+]
+},
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "VLPLaGpZodLFnCSjcJ5M9uSEvoPdEdZd6mjQ",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+}
+}
+}
+},
+"thumbnailCornerOverlay": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://yt3.ggpht.com/ytc/AIdro_lsYvTO3h5FhYCfqfW2DuzR75alQoJDYqSXQqbz5B63Tg=s48-c-k-c0x00000000-no-cc-rj-rp",
+"width": 48,
+"height": 48
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_CIRCLE",
+"onTap": {
+"browseEndpoint": {
+"browseId": "UCJh0gX96FKGNlyMJqP2ZHaQ",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_USER_CHANNEL"
+}
+}
+}
+}
+}
+}
+}
+}
+],
+"itemSize": "COLLECTION_STYLE_ITEM_SIZE_MEDIUM",
+"numItemsPerColumn": "2"
+}
+},
+{
+"musicCarouselShelfRenderer": {
+"header": {
+"musicCarouselShelfBasicHeaderRenderer": {
+"title": {
+"runs": [
+{
+"text": "Music videos"
+}
+]
+},
+"headerStyle": "MUSIC_CAROUSEL_SHELF_BASIC_HEADER_STYLE_DISPLAY_TWO"
+}
+},
+"contents": [
+{
+"musicTwoRowItemRenderer": {
+"thumbnailRenderer": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://i.ytimg.com/vi/5dPwBWvmcbQ/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3lZF3EYnOrktIBZ3PKp5K902DkGgg",
+"width": 400,
+"height": 225
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FILL"
+}
+},
+"aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9",
+"title": {
+"runs": [
+{
+"text": "Flower In A Hurricane (feat. Tame Impala, SZA & King Lizard Wizard)"
+}
+]
+},
+"subtitle": {
+"runs": [
+{
+"text": "Justice",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCcJLC91v0A0iD-CMUWdZkig",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+},
+{
+"text": " • "
+},
+{
+"text": "38M views"
+}
+]
+},
+"navigationEndpoint": {
+"watchEndpoint": {
+"videoId": "5dPwBWvmcbQ",
+"watchEndpointMusicSupportedConfigs": {
+"watchEndpointMusicConfig": {
+"musicVideoType": "MUSIC_VIDEO_TYPE_OMV"
+}
+}
+}
+}
+}
+},
+{
+"musicTwoRowItemRenderer": {
+"thumbnailRenderer": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://i.ytimg.com/vi/k85mRPqvMbE/hqdefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCggAEOADGC0guwJIWg&rs=AMzJL3n3yuMDBkkhcQ861tsbxT8SwRxvQA",
+"width": 400,
+"height": 225
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FILL"
+}
+},
+"aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9",
+"title": {
+"runs": [
+{
+"text": "Axel F",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "MPEDk85mRPqvMbE",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE"
+}
+}
+}
+}
+}
+]
+},
+"subtitle": {
+"runs": [
+{
+"text": "2 min 52 sec"
+},
+{
+"text": " • "
+},
+{
+"text": "Crazy Frog",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCCJqyXhkdlx3CgEGx2InPKQ",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+}
+]
+},
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "MPEDk85mRPqvMbE",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE"
+}
+}
+}
+}
+}
+}
+],
+"itemSize": "COLLECTION_STYLE_ITEM_SIZE_MEDIUM"
+}
+},
+{
+"musicCarouselShelfRenderer": {
+"header": {
+"musicCarouselShelfBasicHeaderRenderer": {
+"title": {
+"runs": [
+{
+"text": "Albums"
+}
+]
+},
+"headerStyle": "MUSIC_CAROUSEL_SHELF_BASIC_HEADER_STYLE_DISPLAY_TWO"
+}
+},
+"contents": [
+{
+"musicTwoRowItemRenderer": {
+"thumbnailRenderer": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://yt3.googleusercontent.com/sTDvqXEdV_cZvlN5GXJrD0VmMqJFj8HSBlbqXwuZ5aaWVrGeWujEak6-oEy34e_jqW2mot5F8EStDreCAg=w226-h226-l90-rj",
+"width": 226,
+"height": 226
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FILL"
+}
+},
+"aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+"title": {
+"runs": [
+{
+"text": "LUA NA PRAÇA",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "MPREb_fzhvZAXo9n1",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ALBUM"
+}
+}
+}
+}
+}
+]
+},
+"subtitle": {
+"runs": [
+{
+"text": "EP"
+},
+{
+"text": " • "
+},
+{
+"text": "Dj Samir",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCwKqj6R1wmmiO0WDCBL2y0g",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+},
+{
+"text": ", "
+},
+{
+"text": "DJ ZareK",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UCYBKL19TFW7b1MFE656FQww",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+},
+{
+"text": ", "
+},
+{
+"text": "DJ DUDA",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UC_K52ZMm7xhSPPvt3YThdWw",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+},
+{
+"text": " & "
+},
+{
+"text": "LUNxdiE",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UC3I9kEIwgckjton3KX9MRzQ",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+}
+]
+},
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "MPREb_fzhvZAXo9n1",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ALBUM"
+}
+}
+}
+}
+}
+},
+{
+"musicTwoRowItemRenderer": {
+"thumbnailRenderer": {
+"musicThumbnailRenderer": {
+"thumbnail": {
+"thumbnails": [
+{
+"url": "https://yt3.googleusercontent.com/fHuFPmSRAn5nO8gZ1X4CgWZcbn-PXKUX6ughsK7QhWe94nqdg5OoZM3O6SVLSmFL3ARLXwpnLcG5tT4=w226-h226-l90-rj",
+"width": 226,
+"height": 226
+}
+]
+},
+"thumbnailCrop": "MUSIC_THUMBNAIL_CROP_UNSPECIFIED",
+"thumbnailScale": "MUSIC_THUMBNAIL_SCALE_ASPECT_FILL"
+}
+},
+"aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+"title": {
+"runs": [
+{
+"text": "TIKI TIKI",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "MPREb_vHejECFzpEF",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ALBUM"
+}
+}
+}
+}
+}
+]
+},
+"subtitle": {
+"runs": [
+{
+"text": "EP"
+},
+{
+"text": " • "
+},
+{
+"text": "QMIIR",
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "UC2yrgRzRp4dSCUcAXtGsfvw",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ARTIST"
+}
+}
+}
+}
+}
+]
+},
+"navigationEndpoint": {
+"browseEndpoint": {
+"browseId": "MPREb_vHejECFzpEF",
+"browseEndpointContextSupportedConfigs": {
+"browseEndpointContextMusicConfig": {
+"pageType": "MUSIC_PAGE_TYPE_ALBUM"
+}
+}
+}
+}
+}
+}
+],
+"itemSize": "COLLECTION_STYLE_ITEM_SIZE_MEDIUM",
+"numItemsPerColumn": "2"
+}
+}
+]
+}
+}
+}
+}
+]
+}
+}
+}

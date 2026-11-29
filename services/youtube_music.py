@@ -681,8 +681,68 @@ def get_explore() -> dict:
     }
 
 
-def get_mood_playlists(params: str) -> list[dict]:
-    return [_format_playlist_item(p) for p in _get_ytmusic().get_mood_playlists(params)]
+def _mood_item(item: dict) -> tuple[str, dict] | None:
+    """Clasifica y formatea un elemento de una página de estado de ánimo o género."""
+    if item.get("videoId"):
+        return "songs", _format_song(item)
+    if item.get("playlistId"):
+        return "playlists", _format_playlist_item(item)
+    browse_id = str(item.get("browseId") or "")
+    if browse_id.startswith("MPRE") or "year" in item:
+        return "albums", _format_release(item)
+    if browse_id.startswith("UC") or "subscribers" in item:
+        return "artists", _format_artist_item(item)
+    return None
+
+
+def get_mood_page(params: str) -> dict:
+    """Secciones de un estado de ánimo o género.
+
+    Los géneros no traen solo playlists (también canciones, vídeos, álbumes y artistas) y
+    `get_mood_playlists()` de ytmusicapi falla con ellos, así que se lee cada elemento por
+    separado: uno que no se entienda no tumba la página.
+    """
+    from ytmusicapi.navigation import SECTION_LIST, SINGLE_COLUMN_TAB, nav
+    from ytmusicapi.parsers.browsing import parse_mixed_content
+
+    response = _get_ytmusic()._send_request(
+        "browse", {"browseId": "FEmusic_moods_and_genres_category", "params": params}
+    )
+    sections = []
+    for row in nav(response, SINGLE_COLUMN_TAB + SECTION_LIST, True) or []:
+        if not isinstance(row, dict) or not row:
+            continue
+        key, shelf = next(iter(row.items()))
+        if not isinstance(shelf, dict):
+            continue
+        contents = shelf.get("contents") or shelf.get("items") or []
+        header = {k: v for k, v in shelf.items() if k not in ("contents", "items")}
+        title = None
+        groups: dict[str, list[dict]] = {}
+        seen: set[str] = set()
+        for raw in contents:
+            try:
+                parsed = parse_mixed_content([{key: {**header, "contents": [raw]}}])
+            except Exception:
+                continue
+            if not parsed:
+                continue
+            title = title or parsed[0].get("title")
+            for item in parsed[0].get("contents") or []:
+                found = _mood_item(item) if isinstance(item, dict) else None
+                if not found:
+                    continue
+                kind, data = found
+                ident = data.get("videoId") or data.get("playlistId") or data.get("albumId") or data.get("artistId")
+                if not ident or ident in seen:
+                    continue
+                seen.add(ident)
+                groups.setdefault(kind, []).append(data)
+        if not title and key == "gridRenderer":
+            title = nav(shelf, ["header", "gridHeaderRenderer", "title", "runs", 0, "text"], True)
+        for kind, items in groups.items():
+            sections.append({"title": title or "", "kind": kind, "items": items})
+    return {"sections": sections}
 
 
 _COUNTRY_NAMES = {

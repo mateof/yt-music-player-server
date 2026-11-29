@@ -126,7 +126,10 @@ def explore():
 
 @router.get("/explore/mood/{params}")
 def explore_mood(params: str):
-    return {"playlists": yt.get_mood_playlists(params)}
+    """Secciones (canciones, playlists, álbumes, artistas) y, para clientes antiguos, `playlists`."""
+    page = yt.get_mood_page(params)
+    playlists = [i for s in page["sections"] if s["kind"] == "playlists" for i in s["items"]]
+    return {"playlists": playlists, "sections": page["sections"]}
 
 
 @router.get("/charts")

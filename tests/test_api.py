@@ -106,7 +106,7 @@ def test_jobs_endpoints(app_env, monkeypatch):
     r = client.post("/api/library/download-playlist", json=body)
     jobs._executor.submit(lambda: None).result(timeout=10)
     job = client.get(f"/api/jobs/{r.json()['job_id']}").json()
-    assert job["skipped"] == 2 and calls == ["aaaaaaaaaaa", "bbbbbbbbbbb"]
+    assert job["skipped"] == 2 and sorted(calls) == ["aaaaaaaaaaa", "bbbbbbbbbbb"]  # en paralelo: el orden varía
     assert len(client.get("/api/jobs").json()["jobs"]) == 2
     tracks = client.get("/api/local/playlist/Test").json()["tracks"]
     assert {t["videoId"] for t in tracks} == {"aaaaaaaaaaa", "bbbbbbbbbbb"}
