@@ -185,3 +185,51 @@ def test_security_warnings(app_env, monkeypatch):
     client, _ = app_env("corto")
     body = client.get("/api/admin/status", headers={"X-API-Key": "corto"}).json()
     assert any(w["code"] == "short_token" for w in body["security"]["warnings"])
+
+
+def test_rotate_admin_key_from_app(env):
+    c, _ = env
+    r = c.post("/api/admin/security/admin-key", headers=ADMIN)
+    assert r.status_code == 200
+    new = {"X-API-Key": r.json()["token"]}
+    assert len(new["X-API-Key"]) >= 40
+    assert c.get("/api/me", headers=ADMIN).status_code == 401  # la anterior deja de valer
+    assert c.get("/api/me", headers=new).json()["id"] == "admin"
+    sec = c.get("/api/admin/status", headers=new).json()["security"]
+    assert sec["admin_key"] == {"source": "app", "env_available": True}
+    assert not any(w["code"] == "short_token" for w in sec["warnings"])
+
+    # Tras reiniciar se sigue usando la generada...
+    import config
+    from services import admin_key
+
+    config.API_TOKEN = ADMIN["X-API-Key"]
+    admin_key.load()
+    assert config.API_TOKEN == new["X-API-Key"]
+    # ...salvo que se cambie API_TOKEN en el entorno (recuperación)
+    config.API_TOKEN = "otro-token-del-entorno-0123456789"
+    admin_key.load()
+    assert config.API_TOKEN == "otro-token-del-entorno-0123456789" and admin_key.source() == "env"
+    assert not (config.USERDATA_DIR / "admin-key.json").exists()
+
+
+def test_restore_env_admin_key(env):
+    c, _ = env
+    new = {"X-API-Key": c.post("/api/admin/security/admin-key", headers=ADMIN).json()["token"]}
+    assert c.delete("/api/admin/security/admin-key", headers=new).status_code == 200
+    assert c.get("/api/me", headers=ADMIN).status_code == 200
+    assert c.get("/api/me", headers=new).status_code == 401
+
+
+def test_rotate_admin_key_from_open_mode_keeps_data(app_env, monkeypatch):
+    monkeypatch.setenv("DISABLE_SCHEDULER", "1")
+    client, _ = app_env("")
+    import db
+
+    db.execute("INSERT INTO history(user_id, video_id, title, played_at) VALUES('default','abcdefghijk','t','2026-01-01')")
+    token = client.post("/api/admin/security/admin-key").json()["token"]
+    assert client.get("/api/local/playlists").status_code == 401  # ya pide clave
+    h = {"X-API-Key": token}
+    assert client.get("/api/me", headers=h).json()["id"] == "admin"
+    assert db.query_one("SELECT 1 FROM history WHERE user_id='admin'") is not None
+    assert client.delete("/api/admin/security/admin-key", headers=h).status_code == 409

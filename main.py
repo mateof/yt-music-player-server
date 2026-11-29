@@ -46,6 +46,10 @@ _status.install_error_buffer()
 async def lifespan(app: FastAPI):
     config.USERDATA_DIR.mkdir(parents=True, exist_ok=True)
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # Clave del admin generada desde la app (sustituye a API_TOKEN)
+    from services import admin_key
+
+    admin_key.load()
     # Copia de seguridad preparada para restaurar: se aplica antes de usar la base de datos
     from services import backups
 

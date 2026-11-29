@@ -56,6 +56,27 @@ def unblock_ips():
     return {"success": True}
 
 
+@router.post("/security/admin-key")
+def rotate_admin_key():
+    """Genera una clave de administrador nueva (sustituye a API_TOKEN sin reiniciar).
+
+    La anterior deja de valer al momento y se cierran las sesiones del admin. Si se pierde,
+    cambiar API_TOKEN en el entorno y reiniciar la recupera."""
+    from services import admin_key
+
+    return {"success": True, "token": admin_key.rotate()}
+
+
+@router.delete("/security/admin-key")
+def restore_env_admin_key():
+    """Deja de usar la clave generada y vuelve a API_TOKEN del entorno."""
+    from services import admin_key
+
+    if not admin_key.restore_env():
+        raise HTTPException(status_code=409, detail="No hay API_TOKEN en el entorno: la API quedaría abierta")
+    return {"success": True}
+
+
 @router.post("/restart", status_code=202)
 def restart():
     status.schedule_restart()
