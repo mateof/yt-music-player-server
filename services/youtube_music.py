@@ -338,19 +338,59 @@ def rate_song(video_id: str, rating: str) -> dict:
 # ============ Podcasts y canales ============
 
 
-def get_podcast_details(podcast_id: str) -> dict:
+# Lista completa de episodios (para paginar en la web y para Subsonic), 15 min en memoria
+EPISODES_PAGE = 100
+_FULL_TTL = 15 * 60
+_full_cache: dict[str, tuple[float, dict]] = {}
+_full_lock = __import__("threading").Lock()
+
+
+def _full_cached(key: str, build):
+    import time
+
+    now = time.monotonic()
+    with _full_lock:
+        hit = _full_cache.get(key)
+    if hit and now - hit[0] < _FULL_TTL:
+        return hit[1]
+    value = build()
+    with _full_lock:
+        _full_cache[key] = (now, value)
+        if len(_full_cache) > 100:
+            for k, _ in sorted(_full_cache.items(), key=lambda kv: kv[1][0])[:20]:
+                _full_cache.pop(k, None)
+    return value
+
+
+def get_podcast_details(podcast_id: str, all_episodes: bool = False) -> dict:
+    """Podcast o canal con sus episodios.
+
+    Por defecto, la primera página (~100 de un podcast, ~10 de un canal) con `continuation`
+    para pedir el resto con get_show_episodes_page. Con `all_episodes` (clientes Subsonic, que
+    no paginan), todos.
+    """
+    if all_episodes:
+        return _full_cached(podcast_id, lambda: _podcast_details(podcast_id, True))
+    data = _podcast_details(podcast_id, False)
+    count = len(data["episodes"])
+    more = count >= EPISODES_PAGE if data["type"] == "podcast" else bool(data.pop("_more", False))
+    data.pop("_more", None)
+    return {**data, "continuation": f"p:{count}" if more else None, "hasMore": more}
+
+
+def _podcast_details(podcast_id: str, all_episodes: bool) -> dict:
     yt = _get_ytmusic()
     if podcast_id.startswith("UC"):
         try:
-            return _get_channel_as_podcast(yt, podcast_id)
+            return _get_channel_as_podcast(yt, podcast_id, all_episodes)
         except Exception as e:
             logger.debug("No es un canal (%s), probando como podcast", e)
 
     try:
-        podcast = yt.get_podcast(podcast_id)
+        podcast = yt.get_podcast(podcast_id, limit=None if all_episodes else EPISODES_PAGE)
     except Exception:
         if "UC" in podcast_id:
-            return _get_channel_as_podcast(yt, podcast_id)
+            return _get_channel_as_podcast(yt, podcast_id, all_episodes)
         raise
 
     author = podcast.get("author", {})
@@ -367,23 +407,64 @@ def get_podcast_details(podcast_id: str) -> dict:
     }
 
 
-def _get_channel_as_podcast(yt: YTMusic, channel_id: str) -> dict:
+def _get_channel_as_podcast(yt: YTMusic, channel_id: str, all_episodes: bool = False) -> dict:
+    """Canal como podcast.
+
+    La portada trae ~10 episodios y la pestaña «Episodios» como mucho ~180 (YouTube Music no
+    da más ni permite continuar). Con `all_episodes` se suman los de los podcasts del canal,
+    que sí tienen la lista completa: primero los de la pestaña (los más recientes) y después
+    los que falten.
+    """
     channel = yt.get_channel(channel_id)
     title = channel.get("title", "Unknown Channel")
+    params = (channel.get("episodes") or {}).get("params")
+    podcasts = [p["browseId"] for p in (channel.get("podcasts") or {}).get("results", []) if p.get("browseId")]
+    episodes = [_format_channel_episode(ep, title) for ep in (channel.get("episodes") or {}).get("results", [])]
+    if all_episodes:
+        if params:
+            try:
+                result = yt.get_channel_episodes(channel_id, params=params)
+                items = result if isinstance(result, list) else result.get("results", [])
+                if len(items) > len(episodes):
+                    episodes = [_format_channel_episode(ep, title) for ep in items]
+            except Exception as e:
+                logger.info("Episodios del canal %s: %s", channel_id, e)
+        seen = {e["videoId"] for e in episodes}
+        for pid in podcasts[:10]:
+            try:
+                extra = get_podcast_details(pid, all_episodes=True)["episodes"]
+            except Exception as e:
+                logger.info("Podcast %s del canal %s: %s", pid, channel_id, e)
+                continue
+            for e in extra:
+                if e.get("videoId") and e["videoId"] not in seen:
+                    seen.add(e["videoId"])
+                    episodes.append({**e, "artist": title})
     return {
         "podcastId": channel_id,
         "title": title,
         "author": title,
         "description": channel.get("description", ""),
         "thumbnail": _thumb(channel),
-        "episodes": [
-            _format_channel_episode(ep, title)
-            for ep in (channel.get("episodes") or {}).get("results", [])
-        ],
+        "episodes": episodes,
         # Podcasts del canal (p. ej. el que tiene la lista completa de episodios)
-        "podcasts": [p["browseId"] for p in (channel.get("podcasts") or {}).get("results", []) if p.get("browseId")],
+        "podcasts": podcasts,
         "type": "channel",
+        "_more": bool(params or podcasts),
     }
+
+
+def get_show_episodes_page(show_id: str, continuation: str | None) -> dict:
+    """Siguiente página de episodios de un podcast o canal (`continuation` = "p:<posición>")."""
+    try:
+        offset = int((continuation or "").removeprefix("p:"))
+    except ValueError:
+        offset = 0
+    full = get_podcast_details(show_id, all_episodes=True)["episodes"]
+    page = full[offset:offset + EPISODES_PAGE]
+    nxt = offset + len(page)
+    more = nxt < len(full)
+    return {"episodes": page, "continuation": f"p:{nxt}" if more else None, "hasMore": more, "total": len(full)}
 
 
 def get_library_podcasts_list(limit: int = 100) -> list[dict]:
@@ -413,24 +494,13 @@ def get_channel_info(channel_id: str) -> dict:
 
 
 def get_channel_episodes_paginated(channel_id: str, continuation: str | None = None) -> dict:
-    yt = _get_ytmusic()
+    """Episodios de un canal por páginas: la portada y luego de 100 en 100 hasta el final."""
     if continuation:
-        result = yt.get_channel_episodes(channel_id, params=continuation)
-        # ytmusicapi puede devolver lista o dict según versión
-        items = result if isinstance(result, list) else result.get("results", [])
-        next_params = None if isinstance(result, list) else result.get("params")
-        episodes = [_format_channel_episode(ep, "") for ep in items]
-        return {"episodes": episodes, "continuation": next_params, "hasMore": next_params is not None}
-
-    channel = yt.get_channel(channel_id)
-    episodes_data = channel.get("episodes") or {}
-    title = channel.get("title", "Unknown")
-    params = episodes_data.get("params")
-    return {
-        "episodes": [_format_channel_episode(ep, title) for ep in episodes_data.get("results", [])],
-        "continuation": params,
-        "hasMore": params is not None,
-    }
+        if not continuation.startswith("p:"):
+            continuation = "p:0"  # token antiguo de ytmusicapi: empezar la lista completa
+        return get_show_episodes_page(channel_id, continuation)
+    data = get_podcast_details(channel_id)
+    return {"episodes": data["episodes"], "continuation": data["continuation"], "hasMore": data["hasMore"]}
 
 
 # ============ Formateadores ============

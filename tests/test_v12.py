@@ -349,7 +349,8 @@ def test_subsonic_podcasts(client, monkeypatch):
         {"channelId": "UCcanal00000000000000000", "title": "Mi canal", "thumbnail": None}])
     seen_users = []
 
-    def details(pid):
+    def details(pid, all_episodes=False):
+        assert all_episodes  # Subsonic no pagina: pide la lista completa
         seen_users.append(current_user().id)
         n = 1 if pid.startswith("MPSP") else 2
         return {"podcastId": pid, "title": "Mi podcast" if n == 1 else "Mi canal", "description": "desc",
@@ -421,7 +422,8 @@ def test_subsonic_channel_uses_its_podcast(monkeypatch):
 
     subsonic._pod_details.clear()
 
-    def details(pid):
+    def details(pid, all_episodes=False):
+        assert all_episodes  # Subsonic no pagina: pide la lista completa
         if pid.startswith("UC"):
             return {"title": "Canal", "description": "", "type": "channel", "podcasts": ["MPSPfull"],
                     "episodes": [{"videoId": "a0000000000", "title": "Último"}]}
@@ -432,3 +434,79 @@ def test_subsonic_channel_uses_its_podcast(monkeypatch):
     show = subsonic._yt_show("UCcanal")
     assert show["title"] == "Canal" and show["description"] == "Descripción del programa"
     assert len(show["episodes"]) == 3
+
+
+def test_channel_all_episodes_uses_episodes_tab(app_env, monkeypatch):
+    """Con all_episodes, un canal trae la pestaña «Episodios» completa y un podcast, sin límite."""
+    monkeypatch.setenv("DISABLE_SCHEDULER", "1")
+    app_env("admin-token")
+    from services import youtube_music as ytm
+
+    def ep(i):
+        return {"videoId": f"vid{i:08d}", "title": f"Ep {i}", "duration": "10:00", "thumbnails": []}
+
+    class FakeYT:
+        limits = []
+
+        def get_channel(self, cid):
+            return {"title": "Canal", "episodes": {"results": [ep(i) for i in range(10)], "params": "P"}}
+
+        def get_channel_episodes(self, cid, params):
+            assert params == "P"
+            return [ep(i) for i in range(180)]
+
+        def get_podcast(self, pid, limit=100):
+            FakeYT.limits.append(limit)
+            return {"title": "Pod", "episodes": [ep(i) for i in range(limit or 500)]}
+
+    monkeypatch.setattr(ytm, "_get_ytmusic", lambda *a, **k: FakeYT())
+    assert len(ytm.get_podcast_details("UCcanal")["episodes"]) == 10
+    assert len(ytm.get_podcast_details("UCcanal", all_episodes=True)["episodes"]) == 180
+    assert len(ytm.get_podcast_details("MPSPpod", all_episodes=True)["episodes"]) == 500
+    assert len(ytm.get_podcast_details("MPSPpod")["episodes"]) == 100
+    assert FakeYT.limits == [None, 100]
+
+
+def test_channel_merges_its_podcasts_and_pages(app_env, monkeypatch):
+    """Un canal suma los episodios de sus podcasts (la pestaña se queda en ~180) y la web pagina."""
+    monkeypatch.setenv("DISABLE_SCHEDULER", "1")
+    client, _ = app_env("admin-token")
+    from services import youtube_music as ytm
+
+    def ep(i):
+        return {"videoId": f"v{i:010d}", "title": f"Ep {i}", "duration": "10:00", "thumbnails": []}
+
+    class FakeYT:
+        def get_channel(self, cid):
+            return {"title": "Canal", "episodes": {"results": [ep(i) for i in range(10)], "params": "P"},
+                    "podcasts": {"results": [{"browseId": "MPSPa"}, {"browseId": "MPSPb"}]}}
+
+        def get_channel_episodes(self, cid, params):
+            return [ep(i) for i in range(180)]
+
+        def get_podcast(self, pid, limit=100):
+            rng = range(0, 250) if pid == "MPSPa" else range(240, 300)
+            eps = [ep(i) for i in rng]
+            return {"title": pid, "episodes": eps[:limit] if limit else eps}
+
+    monkeypatch.setattr(ytm, "_get_ytmusic", lambda *a, **k: FakeYT())
+    ytm._full_cache.clear()
+    full = ytm.get_podcast_details("UCcanal", all_episodes=True)["episodes"]
+    assert [e["videoId"] for e in full] == [f"v{i:010d}" for i in range(300)]
+    assert all(e["artist"] == "Canal" for e in full)
+
+    h = {"X-API-Key": "admin-token"}
+    first = client.get("/api/podcasts/channel/UCcanal/episodes", headers=h).json()
+    assert len(first["episodes"]) == 10 and first["continuation"] == "p:10" and first["hasMore"]
+    ids = [e["videoId"] for e in first["episodes"]]
+    cont = first["continuation"]
+    while cont:
+        page = client.get("/api/podcasts/channel/UCcanal/episodes", params={"continuation": cont}, headers=h).json()
+        ids += [e["videoId"] for e in page["episodes"]]
+        cont = page["continuation"]
+    assert ids == [f"v{i:010d}" for i in range(300)]
+
+    pod = client.get("/api/podcast/MPSPa", headers=h).json()
+    assert len(pod["episodes"]) == 100 and pod["continuation"] == "p:100"
+    rest = client.get("/api/podcast/MPSPa/episodes", params={"continuation": "p:100"}, headers=h).json()
+    assert len(rest["episodes"]) == 100 and rest["continuation"] == "p:200" and rest["total"] == 250
