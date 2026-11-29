@@ -18,9 +18,9 @@ from services import activity
 from services.cache import ensure_cached, get_cache_settings, get_cached_path, is_filling
 from services.downloader import (
     cleanup_temp,
-    download_as_mp3,
     download_audio_to,
     download_progress_file,
+    download_track,
     get_audio_stream_url,
     invalidate_stream_url,
 )
@@ -304,13 +304,14 @@ def get_stream_info(video_id: str):
 
 @router.get("/download/{video_id}", dependencies=_heavy_limit)
 def download_audio(video_id: str, background_tasks: BackgroundTasks):
-    """MP3 320 kbps con etiquetas ID3 y carátula. Requiere ffmpeg."""
+    """Audio en el formato de descarga del servidor (MP3 320 kbps por defecto) con etiquetas y
+    carátula. Requiere ffmpeg."""
     validate_video_id(video_id)
-    mp3_path, filename = download_as_mp3(video_id)
-    background_tasks.add_task(cleanup_temp, mp3_path)
+    path, filename = download_track(video_id)
+    background_tasks.add_task(cleanup_temp, path)
     return FileResponse(
-        path=mp3_path,
-        media_type="audio/mpeg",
+        path=path,
+        media_type=content_type_for(Path(path).suffix),
         headers={"Content-Disposition": content_disposition(filename)},
     )
 

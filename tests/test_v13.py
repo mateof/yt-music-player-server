@@ -309,7 +309,7 @@ def test_m3u_and_feeds(client, monkeypatch):
         open(p, "wb").write(b"x")
         return p, f"{video_id}.mp3"
 
-    monkeypatch.setattr(jobs, "download_as_mp3", fake_mp3)
+    monkeypatch.setattr(jobs, "download_track", fake_mp3)
     assert c.get("/api/settings/server", headers=ADMIN).json()["write_m3u"] is True
     jobs.submit("Nueva", [jobs.Track("eeeeeeeeeee", "E")])
     jobs._executor.submit(lambda: None).result(timeout=10)

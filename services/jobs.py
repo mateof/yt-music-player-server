@@ -16,14 +16,14 @@ from pathlib import Path
 
 import db
 from config import AUDIO_EXTENSIONS, DATA_DIR
-from services.downloader import cleanup_temp, download_as_mp3, sanitize_filename
+from services.downloader import cleanup_temp, download_track, sanitize_filename
 
 logger = logging.getLogger(__name__)
 
 MANIFEST = ".tracks.json"
 MAX_JOBS_KEPT = 100
 
-# Una descarga a la vez: yt-dlp + ffmpeg son pesados y YouTube limita por IP.
+# Un trabajo a la vez; dentro de él, varias pistas en paralelo (ver _run).
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="download-job")
 _jobs: dict[str, "Job"] = {}
 _tracks: dict[str, list["Track"]] = {}
@@ -166,7 +166,21 @@ def _store_loudness(video_id: str) -> None:
         logger.debug("Loudness de %s no disponible: %s", video_id, e)
 
 
+def _parallel_downloads() -> int:
+    try:
+        from services.sponsorblock import MAX_PARALLEL_DOWNLOADS, server_settings
+
+        return max(1, min(MAX_PARALLEL_DOWNLOADS, int(server_settings()["parallel_downloads"])))
+    except Exception:
+        return 1
+
+
 def _run(job: Job, tracks: list[Track]) -> None:
+    """Descarga las pistas del trabajo, varias a la vez (ajuste «parallel_downloads»).
+
+    Casi todo el tiempo de cada pista es espera (YouTube no sirve el audio hasta pasados unos
+    segundos), así que solaparlas acelera mucho; más de 3-4 a la vez arriesga bloqueos por IP.
+    """
     cancel = _cancel[job.id]
     if cancel.is_set():
         job.status = "cancelled"
@@ -176,48 +190,66 @@ def _run(job: Job, tracks: list[Track]) -> None:
     folder = Path(job.folder)
     job.status = "running"
     _persist(job)
+    state = threading.Lock()
+    running: list[str] = []
     try:
         folder.mkdir(parents=True, exist_ok=True)
         manifest = load_manifest(folder)
-        for track in tracks:
-            if cancel.is_set():
-                job.status = "cancelled"
-                break
-            job.current = track.title
-            try:
-                known = manifest.get(track.videoId)
-                if known and (folder / known).exists():
-                    job.skipped += 1
-                    continue
-                legacy = _legacy_exists(folder, track)
-                if legacy:
-                    manifest[track.videoId] = legacy
-                    _save_manifest(folder, manifest)
-                    job.skipped += 1
-                    continue
 
-                mp3_path, filename = download_as_mp3(track.videoId)
+        def one(track: Track) -> None:
+            if cancel.is_set():
+                return
+            with state:
+                known = manifest.get(track.videoId)
+                legacy = None if known and (folder / known).exists() else _legacy_exists(folder, track)
+                if known and (folder / known).exists() or legacy:
+                    if legacy:
+                        manifest[track.videoId] = legacy
+                        _save_manifest(folder, manifest)
+                    job.skipped += 1
+                    job.done += 1
+                    return
+                running.append(track.title)
+                job.current = " · ".join(running)
+            ok = False
+            try:
+                path, filename = download_track(track.videoId)
                 try:
-                    dest = folder / filename
-                    counter = 1
-                    while dest.exists():
-                        dest = folder / f"{Path(filename).stem}_{counter}.mp3"
-                        counter += 1
-                    shutil.move(mp3_path, dest)
+                    with state:
+                        dest = folder / filename
+                        counter = 1
+                        while dest.exists():
+                            dest = folder / f"{Path(filename).stem}_{counter}{Path(filename).suffix}"
+                            counter += 1
+                        shutil.move(path, dest)
+                        manifest[track.videoId] = dest.name
+                        _save_manifest(folder, manifest)
                 finally:
-                    cleanup_temp(mp3_path)
-                manifest[track.videoId] = dest.name
-                _save_manifest(folder, manifest)
+                    cleanup_temp(path)
                 _store_loudness(track.videoId)
-                job.success += 1
+                ok = True
                 logger.info("Job %s: guardado %s", job.id, dest.name)
             except Exception as e:
                 logger.warning("Job %s: error en %s: %s", job.id, track.title, e)
-                job.failed += 1
-                job.errors.append({"track": track.title, "videoId": track.videoId, "error": str(e)[:300]})
+                with state:
+                    job.failed += 1
+                    job.errors.append({"track": track.title, "videoId": track.videoId, "error": str(e)[:300]})
             finally:
-                job.done += 1
-                _persist(job)
+                with state:
+                    if ok:
+                        job.success += 1
+                    job.done += 1
+                    if track.title in running:
+                        running.remove(track.title)
+                    job.current = " · ".join(running) or None
+                    _persist(job)
+
+        workers = min(_parallel_downloads(), max(1, len(tracks)))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"job-{job.id[:6]}") as pool:
+            for future in [pool.submit(one, t) for t in tracks]:
+                future.result()
+        if cancel.is_set():
+            job.status = "cancelled"
         else:
             job.status = "completed" if job.failed < job.total or job.total == 0 else "failed"
     except Exception as e:  # error inesperado (disco lleno, permisos…)

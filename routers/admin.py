@@ -156,6 +156,9 @@ class ServerSettingsBody(BaseModel):
     sponsorblock_downloads: Optional[bool] = None
     default_country: Optional[str] = Field(None, min_length=2, max_length=2)
     write_m3u: Optional[bool] = None
+    download_format: Optional[str] = Field(None, max_length=8)
+    download_bitrate: Optional[int] = Field(None, ge=32, le=512)
+    parallel_downloads: Optional[int] = Field(None, ge=1, le=8)
 
 
 class RecognizeSettingsBody(BaseModel):
