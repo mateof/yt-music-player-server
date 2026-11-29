@@ -232,7 +232,14 @@ def summary() -> dict:
         "allowed_networks": [str(n) for n in ALLOWED_NETWORKS],
         "max_failures": MAX_AUTH_FAILURES,
         "lockout_seconds": LOCKOUT_SECONDS,
+        "admin_key": _admin_key_info(),
     }
+
+
+def _admin_key_info() -> dict:
+    from services import admin_key
+
+    return {"source": admin_key.source(), "env_available": bool(admin_key.env_token())}
 
 
 # ---------- tamaño máximo de las peticiones ----------
@@ -335,7 +342,7 @@ class SecurityMiddleware:
 # ---------- arranque ----------
 
 
-def _admin_token_fingerprint() -> str:
+def admin_token_fingerprint() -> str:
     import hashlib
 
     return hashlib.sha256(("admin:" + config.API_TOKEN).encode()).hexdigest()[:16] if config.API_TOKEN else ""
@@ -345,7 +352,7 @@ def on_startup() -> None:
     """Revoca las sesiones del admin si ha cambiado API_TOKEN y avisa de la configuración insegura."""
     import db
 
-    fp = _admin_token_fingerprint()
+    fp = admin_token_fingerprint()
     try:
         stored = db.get_setting("admin_token_fp", None, scope="server")
         if stored and stored != fp:

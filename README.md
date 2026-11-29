@@ -109,6 +109,7 @@ Since 1.4.0:
   - Subsonic accepts no multipart uploads;
   - parallel cache downloads, MP3 conversions and per-user calls to yt-dlp-heavy endpoints are limited;
   - each user can have at most 10 download jobs queued.
+- **Admin key from the app (1.4.1):** *Server status → Security → Generate new key* creates a long random admin key that replaces `API_TOKEN` right away, with no restart and no compose edit (in open mode it turns protection on and moves the `default` user's data to `admin`). It is stored in `userdata/admin-key.json`, which is not included in backups. The old key stops working and the admin's passkey sessions are closed. **Recovery:** change `API_TOKEN` in the environment and restart; the generated key is then discarded. Endpoints: `POST`/`DELETE /api/admin/security/admin-key`.
 - **Sessions:** changing `API_TOKEN` signs out the admin's passkey sessions. *Server status → Security* can sign out every session.
 - **Recommendations:**
   - use a long random `API_TOKEN` (`openssl rand -hex 32`);
