@@ -22,6 +22,8 @@ SERVER_DEFAULTS = {
     "sponsorblock_downloads": True, "default_country": "ZZ", "write_m3u": True,
     # Descargas al servidor (1.4.3): formato, bitrate (si el formato lo admite) y canciones a la vez
     "download_format": "mp3", "download_bitrate": 320, "parallel_downloads": 2,
+    # Descargas en vídeo (1.4.9): altura máxima
+    "download_video_height": 720,
 }
 MAX_PARALLEL_DOWNLOADS = 4
 
@@ -49,6 +51,12 @@ def save_server_settings(changes: dict) -> dict:
         fmt, bitrate = resolve_format(fmt, bitrate)
         current["download_format"] = fmt
         current["download_bitrate"] = bitrate
+    if changes.get("download_video_height") is not None:
+        from services.downloader import VIDEO_HEIGHTS
+
+        if changes["download_video_height"] not in VIDEO_HEIGHTS:
+            raise ValueError("download_video_height debe ser " + ", ".join(map(str, VIDEO_HEIGHTS)))
+        current["download_video_height"] = changes["download_video_height"]
     if changes.get("parallel_downloads") is not None:
         current["parallel_downloads"] = max(1, min(MAX_PARALLEL_DOWNLOADS, int(changes["parallel_downloads"])))
     if changes.get("default_country"):

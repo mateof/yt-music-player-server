@@ -80,7 +80,7 @@ def test_schedules_crud_and_run(client, monkeypatch):
 
     monkeypatch.setattr(schedules, "_pending_tracks", lambda s: [jobs.Track("ccccccccccc", "C")])
 
-    def fake_mp3(video_id, sponsorblock=None):
+    def fake_mp3(video_id, sponsorblock=None, **kw):
         import tempfile
 
         from services.downloader import TMP_DIR
@@ -121,7 +121,7 @@ def test_jobs_persist_and_resume(client, monkeypatch):
     jobs.reset_state()
     calls = []
 
-    def fake_mp3(video_id, sponsorblock=None):
+    def fake_mp3(video_id, sponsorblock=None, **kw):
         import tempfile
 
         from services.downloader import TMP_DIR

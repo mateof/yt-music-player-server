@@ -298,7 +298,7 @@ def test_m3u_and_feeds(client, monkeypatch):
     # write_m3u al terminar una descarga
     from services import jobs
 
-    def fake_mp3(video_id, sponsorblock=None):
+    def fake_mp3(video_id, sponsorblock=None, **kw):
         import tempfile
 
         from services.downloader import TMP_DIR

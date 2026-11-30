@@ -57,6 +57,8 @@ class Job:
     finished_at: str | None = None
     user: str | None = None
     source: dict = field(default_factory=lambda: {"type": "manual"})
+    # «audio» o «video» (1.4.9)
+    media: str = "audio"
 
 
 def _now() -> str:
@@ -213,7 +215,10 @@ def _run(job: Job, tracks: list[Track]) -> None:
                 job.current = " · ".join(running)
             ok = False
             try:
-                path, filename = download_track(track.videoId)
+                if job.media == "video":
+                    path, filename = download_track(track.videoId, media="video")
+                else:
+                    path, filename = download_track(track.videoId)
                 try:
                     with state:
                         dest = folder / filename
@@ -303,6 +308,7 @@ def submit(
     job_type: str = "download",
     source: dict | None = None,
     user: str | None = None,
+    media: str = "audio",
 ) -> Job:
     _load_from_db()
     if user is None:
@@ -320,6 +326,7 @@ def submit(
         total=len(unique),
         user=user,
         source=source or {"type": "manual"},
+        media=media if media in ("audio", "video") else "audio",
     )
     with _lock:
         _jobs[job.id] = job

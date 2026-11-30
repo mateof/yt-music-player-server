@@ -63,6 +63,7 @@ class ScheduleBody(BaseModel):
     interval_hours: int = Field(24, ge=1, le=168)
     enabled: bool = True
     max_episodes: int = Field(5, ge=1, le=100)
+    media: Literal["audio", "video"] = "audio"
 
 
 class SchedulePatch(BaseModel):
@@ -71,6 +72,7 @@ class SchedulePatch(BaseModel):
     enabled: Optional[bool] = None
     max_episodes: Optional[int] = Field(None, ge=1, le=100)
     source_id: Optional[str] = Field(None, min_length=1, max_length=200)
+    media: Optional[Literal["audio", "video"]] = None
 
 
 @router.get("/api/schedules")
@@ -159,6 +161,7 @@ class ServerSettingsBody(BaseModel):
     download_format: Optional[str] = Field(None, max_length=8)
     download_bitrate: Optional[int] = Field(None, ge=32, le=512)
     parallel_downloads: Optional[int] = Field(None, ge=1, le=8)
+    download_video_height: Optional[int] = Field(None, ge=144, le=2160)
 
 
 class RecognizeSettingsBody(BaseModel):

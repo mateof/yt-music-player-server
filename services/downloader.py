@@ -70,6 +70,7 @@ def get_audio_stream_url(video_id: str) -> dict:
         with yt_dlp.YoutubeDL({**_BASE_OPTS, "format": AUDIO_FORMAT}) as ydl:
             info = ydl.extract_info(_watch_url(video_id), download=False)
         op.title = info.get("title") or op.title
+        _remember_video(video_id, info)
 
         fmt = info
         if info.get("requested_formats"):
@@ -106,6 +107,90 @@ def get_audio_stream_url(video_id: str) -> dict:
 def invalidate_stream_url(video_id: str) -> None:
     with _stream_info_lock:
         _stream_info_cache.pop(video_id, None)
+        _video_info_cache.pop(video_id, None)
+
+
+# ---------- vídeo (1.4.9) ----------
+# Para verlo mientras suena el audio basta la pista de vídeo sola: la app la reproduce en silencio
+# sincronizada con el audio. Sin mezclar nada, el servidor la reenvía tal cual (como el audio).
+VIDEO_WATCH_HEIGHT = 720
+_video_info_cache: dict[str, tuple[float, dict | None]] = {}
+
+
+def _pick_video(formats: list[dict], max_height: int) -> dict | None:
+    """Mejor pista de vídeo sola (sin audio) de hasta `max_height`: H.264 (avc1) si la hay, que
+    reproduce cualquier navegador; si no, la que haya en mp4/webm."""
+    candidates = [
+        f for f in formats or []
+        if f.get("url") and f.get("vcodec") not in (None, "none") and f.get("acodec") in (None, "none")
+        and (f.get("height") or 0) and f["height"] <= max_height
+        and f.get("ext") in ("mp4", "webm") and f.get("protocol", "https") in ("https", "http")
+    ]
+    if not candidates:
+        return None
+
+    def score(f: dict) -> tuple:
+        return (str(f.get("vcodec", "")).startswith("avc1"), f["height"], f.get("tbr") or 0)
+
+    return max(candidates, key=score)
+
+
+def _remember_video(video_id: str, info: dict) -> None:
+    """Guarda la pista de vídeo de una extracción ya hecha (la del audio): verla no cuesta otra."""
+    fmt = _pick_video(info.get("formats") or [], VIDEO_WATCH_HEIGHT)
+    result = None
+    if fmt:
+        result = {
+            "url": fmt["url"],
+            "formatId": fmt.get("format_id"),
+            "ext": fmt.get("ext") or "mp4",
+            "contentType": "video/webm" if fmt.get("ext") == "webm" else "video/mp4",
+            "httpHeaders": fmt.get("http_headers") or info.get("http_headers") or {},
+            "availableAt": fmt.get("available_at") or info.get("available_at") or 0,
+            "width": fmt.get("width"),
+            "height": fmt.get("height"),
+            "vcodec": fmt.get("vcodec"),
+        }
+    with _stream_info_lock:
+        _video_info_cache[video_id] = (time.time(), result)
+        if len(_video_info_cache) > 500:
+            now = time.time()
+            for key, (ts, _) in list(_video_info_cache.items()):
+                if now - ts >= _STREAM_INFO_TTL:
+                    _video_info_cache.pop(key, None)
+
+
+def get_video_stream_url(video_id: str) -> dict | None:
+    """URL directa de la pista de vídeo (None si no tiene vídeo). Cacheada como la del audio."""
+    with _stream_info_lock:
+        cached = _video_info_cache.get(video_id)
+    if cached and time.time() - cached[0] < _STREAM_INFO_TTL:
+        return cached[1]
+    invalidate_stream_url(video_id)
+    get_audio_stream_url(video_id)  # extrae una vez y guarda audio y vídeo
+    with _stream_info_lock:
+        cached = _video_info_cache.get(video_id)
+    return cached[1] if cached else None
+
+
+def download_video_to(video_id: str, dest_dir: Path) -> Path:
+    """Descarga la pista de vídeo (sin audio) a `dest_dir/<video_id>.<ext>`: plan B si YouTube
+    no deja reenviarla."""
+    info = get_video_stream_url(video_id)
+    if not info:
+        raise RuntimeError("Este elemento no tiene vídeo")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    selector = f"{info['formatId']}/bestvideo[height<={VIDEO_WATCH_HEIGHT}]" if info.get("formatId") else \
+        f"bestvideo[height<={VIDEO_WATCH_HEIGHT}]"
+    with activity.track("video", video_id) as op:
+        opts = {**_BASE_OPTS, "format": selector, "outtmpl": str(dest_dir / "%(id)s.%(ext)s"),
+                "progress_hooks": [activity.progress_hook(op)]}
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.extract_info(_watch_url(video_id), download=True)
+    for f in dest_dir.iterdir():
+        if f.name.startswith(video_id + ".") and not f.name.endswith((".part", ".ytdl")):
+            return f
+    raise RuntimeError("No se pudo descargar el vídeo")
 
 
 # Descargas de audio en curso (video_id -> carpeta temporal) para poder servirlas
@@ -194,6 +279,22 @@ DOWNLOAD_FORMATS = {
 }
 DEFAULT_FORMAT = "mp3"
 
+# Descargas en vídeo (1.4.9): mp4 con H.264 + AAC (se ve en cualquier sitio) hasta esta altura
+VIDEO_HEIGHTS = (480, 720, 1080)
+DEFAULT_VIDEO_HEIGHT = 720
+MEDIA_TYPES = ("audio", "video")
+
+
+def resolve_video_height(height: int | None = None) -> int:
+    if height is None:
+        try:
+            from services.sponsorblock import server_settings
+
+            height = server_settings()["download_video_height"]
+        except Exception:
+            height = DEFAULT_VIDEO_HEIGHT
+    return height if height in VIDEO_HEIGHTS else DEFAULT_VIDEO_HEIGHT
+
 
 def resolve_format(fmt: str | None = None, bitrate: int | None = None) -> tuple[str, int | None]:
     """(formato, bitrate) válidos; por defecto, los del ajuste del servidor."""
@@ -221,14 +322,17 @@ _mp3_slots = threading.BoundedSemaphore(int(os.getenv("MAX_PARALLEL_MP3", "4") o
 
 
 def download_track(video_id: str, sponsorblock: bool | None = None,
-                   fmt: str | None = None, bitrate: int | None = None) -> tuple[str, str]:
+                   fmt: str | None = None, bitrate: int | None = None, media: str = "audio") -> tuple[str, str]:
     """Descarga `video_id` en el formato del servidor (o el indicado) con etiquetas y carátula.
+    Con `media="video"`, el vídeo con su audio en mp4.
 
     Devuelve (ruta_temporal, nombre_sugerido). El llamador borra la carpeta con cleanup_temp.
     """
     if not _mp3_slots.acquire(timeout=300):
         raise RuntimeError("El servidor está ocupado convirtiendo otras canciones; inténtalo en un rato")
     try:
+        if media == "video":
+            return _download_video(video_id, sponsorblock, resolve_video_height())
         return _download_track(video_id, sponsorblock, *resolve_format(fmt, bitrate))
     finally:
         _mp3_slots.release()
@@ -309,6 +413,59 @@ def _download_track(video_id: str, sponsorblock: bool | None, fmt: str, bitrate:
         artist = ", ".join(artist)
     filename = sanitize_filename(f"{artist} - {title}" if artist else title) + ext
     return os.path.join(temp_dir, audio), filename
+
+
+def _download_video(video_id: str, sponsorblock: bool | None, height: int) -> tuple[str, str]:
+    """Vídeo con audio en mp4 (H.264 + AAC si existen; si no, lo mejor que haya), hasta `height`."""
+    if sponsorblock is None:
+        sponsorblock = _sponsorblock_enabled()
+    label = f"vídeo {height}p"
+    temp_dir = _tmp_dir()
+    op = activity.start("video", video_id)
+    op.detail = label
+    opts = {
+        **_BASE_OPTS,
+        "format": (
+            f"bestvideo[height<={height}][vcodec^=avc1]+bestaudio[ext=m4a]"
+            f"/bestvideo[height<={height}]+bestaudio"
+            f"/best[height<={height}]/best"
+        ),
+        "merge_output_format": "mp4",
+        "progress_hooks": [activity.progress_hook(op)],
+        "postprocessor_hooks": [activity.postprocessor_hook(op)],
+        "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
+        "writethumbnail": True,
+        "postprocessors": [
+            *(
+                [{"key": "SponsorBlock", "categories": ["music_offtopic"], "when": "after_filter"},
+                 {"key": "ModifyChapters", "remove_sponsor_segments": ["music_offtopic"]}]
+                if sponsorblock else []
+            ),
+            {"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"},
+            {"key": "FFmpegMetadata", "add_metadata": True},
+            {"key": "EmbedThumbnail", "already_have_thumbnail": False},
+        ],
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(_watch_url(video_id), download=True)
+    except BaseException as e:
+        activity.fail(op, e)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+    video = next((f for f in os.listdir(temp_dir) if f.endswith(".mp4") and ".orig." not in f), None)
+    if not video:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        error = RuntimeError("No se pudo unir el vídeo y el audio. Comprueba que ffmpeg está instalado.")
+        activity.fail(op, error)
+        raise error
+    activity.finish(op, detail=label)
+    title = info.get("title") or video_id
+    artist = info.get("artist") or info.get("creator") or ""
+    if isinstance(artist, list):
+        artist = ", ".join(artist)
+    filename = sanitize_filename(f"{artist} - {title}" if artist else title) + ".mp4"
+    return os.path.join(temp_dir, video), filename
 
 
 def cleanup_temp(path: str) -> None:
