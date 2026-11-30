@@ -36,7 +36,7 @@ def test_stats_endpoint(app_env, monkeypatch):
     r = client.post("/api/songs/stats", json={"ids": ["aaaaaaaaaaa", "bbbbbbbbbbb", "no válido"]})
     assert r.status_code == 200
     stats = r.json()["stats"]
-    assert stats == {"aaaaaaaaaaa": {"views": 12345, "publishedAt": "2024-01-02T08:00:00Z"}}
+    assert stats == {"aaaaaaaaaaa": {"views": 12345, "publishedAt": "2024-01-02T08:00:00Z", "durationSeconds": 200}}
     assert sorted(calls) == ["aaaaaaaaaaa", "bbbbbbbbbbb"]
     # Segunda vez: de la caché, sin pedir nada
     calls.clear()
