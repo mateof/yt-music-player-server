@@ -146,7 +146,8 @@ class SongStatsRequest(BaseModel):
 
 @router.post("/songs/stats")
 def songs_stats(body: SongStatsRequest):
-    """Reproducciones de la comunidad (YouTube) de cada canción, para mostrarlas en las listas.
+    """Reproducciones de la comunidad (YouTube) y duración de cada canción, para las listas que no
+    las traen (episodios de la búsqueda, inicio, explorar…).
     Se guardan en la base de datos: solo la primera vez cuesta (~1 s por canción, en paralelo)."""
     from services import episode_meta
 
