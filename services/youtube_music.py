@@ -179,6 +179,10 @@ def get_artist(channel_id: str) -> dict:
             if r.get("browseId")
         ]
 
+    def has_more(key: str) -> bool:
+        section = artist.get(key) or {}
+        return bool(section.get("browseId") and section.get("params"))
+
     songs_section = artist.get("songs") or {}
     return {
         "artistId": channel_id,
@@ -189,7 +193,86 @@ def get_artist(channel_id: str) -> dict:
         "songs": [_format_song(s, name) for s in songs_section.get("results") or [] if s.get("videoId")],
         "albums": releases("albums"),
         "singles": releases("singles"),
+        # Hay más de los que caben en la ficha: se piden con get_artist_releases
+        "albumsMore": has_more("albums"),
+        "singlesMore": has_more("singles"),
     }
+
+
+def _release_from_item(item: dict, kind: str) -> dict | None:
+    """Un álbum o sencillo de la cuadrícula «Ver todo», tolerando elementos sin enlace en el título."""
+    r = item.get("musicTwoRowItemRenderer") or {}
+    title_run = ((r.get("title") or {}).get("runs") or [{}])[0]
+    browse_id = (
+        ((title_run.get("navigationEndpoint") or {}).get("browseEndpoint") or {}).get("browseId")
+        or ((r.get("navigationEndpoint") or {}).get("browseEndpoint") or {}).get("browseId")
+    )
+    if not browse_id or not browse_id.startswith("MPRE"):
+        return None
+    thumbs = (((r.get("thumbnailRenderer") or {}).get("musicThumbnailRenderer") or {}).get("thumbnail") or {}).get(
+        "thumbnails"
+    ) or []
+    texts = [x.get("text", "") for x in (r.get("subtitle") or {}).get("runs") or [] if x.get("text", "").strip(" •")]
+    year = next((t for t in texts if t.isdigit() and len(t) == 4), None)
+    rtype = next((t for t in texts if not t.isdigit()), None)
+    return {
+        "albumId": browse_id,
+        "title": title_run.get("text"),
+        "year": year,
+        "thumbnail": thumbs[-1].get("url") if thumbs else None,
+        "type": rtype or kind[:-1],
+    }
+
+
+def get_artist_releases(channel_id: str, kind: str) -> list[dict]:
+    """Todos los álbumes (kind="albums") o sencillos y EP (kind="singles") de un artista, 15 min en memoria."""
+
+    def build() -> list[dict]:
+        client = _get_ytmusic()
+        section = client.get_artist(channel_id).get(kind) or {}
+        if not (section.get("browseId") and section.get("params")):
+            # Caben todos en la ficha
+            return get_artist(channel_id)[kind]
+        try:
+            raw = client.get_artist_albums(section["browseId"], section["params"], limit=None)
+            out = [
+                {
+                    "albumId": r.get("browseId"),
+                    "title": r.get("title"),
+                    "year": r.get("year"),
+                    "thumbnail": _thumb(r),
+                    "type": r.get("type") or kind[:-1],
+                }
+                for r in raw
+                if r.get("browseId")
+            ]
+        except (KeyError, TypeError, IndexError):
+            # ytmusicapi falla si algún elemento no trae enlace en el título: se lee la primera página a mano
+            logger.info("get_artist_albums falló para %s/%s; lectura tolerante", channel_id, kind)
+            response = client._send_request("browse", {"browseId": section["browseId"], "params": section["params"]})
+            out = [x for x in (_release_from_item(i, kind) for i in _find_grid_items(response)) if x]
+        seen: set[str] = set()
+        return [r for r in out if not (r["albumId"] in seen or seen.add(r["albumId"]))]
+
+    return _full_cached(f"releases:{kind}:{channel_id}", build)
+
+
+def _find_grid_items(node) -> list[dict]:
+    """Elementos de la primera cuadrícula (gridRenderer) de una respuesta de browse."""
+    if isinstance(node, dict):
+        grid = node.get("gridRenderer")
+        if isinstance(grid, dict) and isinstance(grid.get("items"), list):
+            return grid["items"]
+        children = node.values()
+    elif isinstance(node, list):
+        children = node
+    else:
+        return []
+    for child in children:
+        found = _find_grid_items(child)
+        if found:
+            return found
+    return []
 
 
 def get_album(browse_id: str) -> dict:
