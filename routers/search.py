@@ -102,7 +102,7 @@ def lyrics(video_id: str):
 
 @router.get("/search/category/{category}")
 def search_by_category(
-    category: Literal["songs", "videos", "albums", "artists", "playlists", "podcasts", "episodes"],
+    category: Literal["songs", "videos", "albums", "artists", "playlists", "podcasts", "episodes", "channels"],
     q: str = Query(..., min_length=1, max_length=200),
     offset: int = Query(0, ge=0, le=yt.SEARCH_MAX),
 ):

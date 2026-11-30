@@ -419,10 +419,12 @@ def _podcast_details(podcast_id: str, all_episodes: bool) -> dict:
     author = podcast.get("author", {})
     author_name = author.get("name", "Unknown") if isinstance(author, dict) else str(author or "Unknown")
     title = podcast.get("title", "Unknown Podcast")
+    author_id = author.get("id") if isinstance(author, dict) else None
     return {
         "podcastId": podcast_id,
         "title": title,
         "author": author_name,
+        "authorId": author_id if isinstance(author_id, str) and author_id.startswith("UC") else None,
         "description": podcast.get("description", ""),
         "thumbnail": _thumb(podcast),
         "episodes": [_format_podcast_episode(ep, title) for ep in podcast.get("episodes", [])],
@@ -506,7 +508,19 @@ def get_library_channels_list(limit: int = 100) -> list[dict]:
 
 
 def get_channel_info(channel_id: str) -> dict:
-    channel = _get_ytmusic().get_channel(channel_id)
+    try:
+        channel = _get_ytmusic().get_channel(channel_id)
+    except Exception:
+        # Los canales de artista tienen otra página: la app abre la de artista
+        artist = _get_ytmusic().get_artist(channel_id)
+        return {
+            "channelId": channel_id,
+            "title": artist.get("name", "Unknown Artist"),
+            "description": artist.get("description") or "",
+            "thumbnail": _thumb(artist),
+            "episodeCount": 0,
+            "isArtist": True,
+        }
     return {
         "channelId": channel_id,
         "title": channel.get("title", "Unknown Channel"),
@@ -675,6 +689,72 @@ def _format_artist_item(item: dict) -> dict:
     }
 
 
+def _format_profile(item: dict) -> dict | None:
+    """Canal de YouTube de la búsqueda («profiles»): título y su @handle."""
+    channel_id = item.get("browseId")
+    if not channel_id:
+        return None
+    name = item.get("name") or ""
+    return {
+        "channelId": channel_id,
+        "title": item.get("title") or name or "Unknown Channel",
+        "handle": name if name.startswith("@") else None,
+        "thumbnail": _thumb(item),
+        "type": "channel",
+    }
+
+
+def _find_key(obj, key: str):
+    """Primer valor de `key` en una respuesta anidada de YouTube."""
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            if key in cur:
+                return cur[key]
+            stack.extend(reversed(list(cur.values())))
+        elif isinstance(cur, list):
+            stack.extend(reversed(cur))
+    return None
+
+
+def _runs_text(value) -> str | None:
+    if isinstance(value, dict):
+        if value.get("simpleText"):
+            return value["simpleText"]
+        runs = value.get("runs") or []
+        return "".join(r.get("text", "") for r in runs) or None
+    return None
+
+
+def get_channel_subscription(channel_id: str) -> dict:
+    """Si la cuenta está suscrita al canal (artista o canal de YouTube) y sus suscriptores.
+
+    Se lee el botón «Suscribirse» de la cabecera de la página del canal: está igual en las
+    de artista y en las de canales normales. Sin sesión, `subscribed` es None.
+    """
+    auth = get_authenticated_ytmusic()
+    yt = auth or _ytmusic_public
+    response = yt._send_request("browse", {"browseId": channel_id})
+    button = _find_key(response.get("header") or response, "subscribeButtonRenderer") or {}
+    subscribers = _runs_text(button.get("longSubscriberCountText")) or _runs_text(button.get("subscriberCountText"))
+    return {
+        "channelId": channel_id,
+        "subscribed": bool(button.get("subscribed")) if auth is not None and button else None,
+        "subscribers": _count(subscribers),
+        "canSubscribe": bool(button) and button.get("enabled", True) is not False,
+    }
+
+
+def set_channel_subscription(channel_id: str, subscribed: bool) -> dict:
+    yt = _get_ytmusic(require_auth=True)
+    if subscribed:
+        yt.subscribe_artists([channel_id])
+    else:
+        yt.unsubscribe_artists([channel_id])
+    return {"channelId": channel_id, "subscribed": subscribed}
+
+
 def _format_playlist_item(item: dict) -> dict:
     pid = item.get("playlistId") or item.get("browseId") or ""
     if pid.startswith("VL"):
@@ -826,15 +906,28 @@ def _format_any(item: dict) -> dict | None:
         return _format_podcast(item)
     if t == "episode":
         return _format_episode(item)
+    if t == "profile":
+        return _format_profile(item)
     return None
 
 
 def search_all(query: str) -> dict:
-    results = _get_ytmusic().search(query, limit=20)
-    out: dict = {k: [] for k in ("songs", "videos", "albums", "artists", "playlists", "podcasts", "episodes")}
+    from concurrent.futures import ThreadPoolExecutor
+
+    yt = _get_ytmusic()
+    # La búsqueda general no trae canales de YouTube: se piden aparte, a la vez
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        profiles_job = pool.submit(yt.search, query, filter="profiles", limit=6)
+        results = yt.search(query, limit=20)
+        try:
+            profiles = profiles_job.result()
+        except Exception as e:
+            logger.info("Sin canales en la búsqueda: %s", e)
+            profiles = []
+    out: dict = {k: [] for k in ("songs", "videos", "albums", "artists", "playlists", "podcasts", "episodes", "channels")}
     out["top"] = None
     keys = {"song": "songs", "video": "videos", "album": "albums", "artist": "artists",
-            "playlist": "playlists", "podcast": "podcasts", "episode": "episodes"}
+            "playlist": "playlists", "podcast": "podcasts", "episode": "episodes", "profile": "channels"}
     top_artist: dict | None = None
     for item in results:
         if item.get("resultType") in ("song", "video") and not item.get("artists") and top_artist:
@@ -851,6 +944,12 @@ def search_all(query: str) -> dict:
         key = keys.get(item.get("resultType"))
         if key:
             out[key].append(formatted)
+    seen = {c["channelId"] for c in out["channels"]}
+    for p in profiles:
+        formatted = _format_profile(p)
+        if formatted and formatted["channelId"] not in seen:
+            seen.add(formatted["channelId"])
+            out["channels"].append(formatted)
     return out
 
 
@@ -859,7 +958,7 @@ def search_all(query: str) -> dict:
 # lista más larga 15 min: las páginas siguientes salen de memoria hasta agotarla.
 SEARCH_CATEGORIES = {
     "songs": "songs", "videos": "videos", "albums": "albums", "artists": "artists",
-    "playlists": "playlists", "podcasts": "podcasts", "episodes": "episodes",
+    "playlists": "playlists", "podcasts": "podcasts", "episodes": "episodes", "channels": "profiles",
 }
 SEARCH_PAGE = 20
 SEARCH_MAX = 500
@@ -869,7 +968,7 @@ _search_lock = __import__("threading").Lock()
 
 
 def _item_key(item: dict) -> str | None:
-    for k in ("videoId", "playlistId", "albumId", "artistId", "podcastId", "browseId"):
+    for k in ("videoId", "playlistId", "albumId", "artistId", "podcastId", "channelId", "browseId"):
         if item.get(k):
             return f"{k}:{item[k]}"
     return None
