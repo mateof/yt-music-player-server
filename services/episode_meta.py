@@ -80,6 +80,7 @@ def fetch(video_id: str) -> dict:
             "seconds": int(details.get("lengthSeconds") or 0) or None,
             "views": int(details.get("viewCount") or 0) or None,
             "author": details.get("author") or None,
+            "at": time.time(),
         }
         if not meta["date"] and not meta["seconds"]:
             meta = {"failed": time.time()}
@@ -116,6 +117,31 @@ def ensure(video_ids: list[str], wait: int = 0) -> None:
         _pending.update(queue)
     for v in queue:
         _bg.submit(_fetch_bg, v)
+
+
+STALE = 30 * 24 * 3600  # las reproducciones cambian: se refrescan en segundo plano cada mes
+
+
+def stats(video_ids: list[str], wait: int = 40) -> dict[str, dict]:
+    """Reproducciones y fecha de cada canción (para la lista): las que falten se piden ya
+    (hasta `wait`) y las antiguas se refrescan en segundo plano sin hacer esperar."""
+    ids = list(dict.fromkeys(v for v in video_ids if v))
+    ensure(ids, wait=wait)
+    out: dict[str, dict] = {}
+    stale: list[str] = []
+    for v in ids:
+        meta = cached(v)
+        if not meta or meta.get("failed"):
+            continue
+        if time.time() - (meta.get("at") or 0) > STALE:
+            stale.append(v)
+        out[v] = {"views": meta.get("views"), "publishedAt": meta.get("date")}
+    with _lock:
+        queue = [v for v in stale if v not in _pending]
+        _pending.update(queue)
+    for v in queue:
+        _bg.submit(_fetch_bg, v)
+    return out
 
 
 def enrich(episode: dict) -> dict:
