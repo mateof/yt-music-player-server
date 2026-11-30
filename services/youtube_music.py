@@ -545,10 +545,14 @@ def get_channel_episodes_paginated(channel_id: str, continuation: str | None = N
 
 def _format_library_podcast(podcast: dict) -> dict:
     channel = podcast.get("channel") or {}
+    browse_id = podcast.get("browseId") or ""
     return {
-        "podcastId": channel.get("id"),
+        # La página del podcast (antes se abría la del canal: varios podcasts del mismo canal
+        # llevaban al mismo sitio)
+        "podcastId": browse_id if browse_id.startswith("MPSP") else channel.get("id"),
         "title": podcast.get("title", "Unknown Podcast"),
         "author": channel.get("name", "Unknown"),
+        "authorId": channel.get("id"),
         "thumbnail": _thumb(podcast),
         "type": "podcast",
     }
@@ -753,6 +757,97 @@ def set_channel_subscription(channel_id: str, subscribed: bool) -> dict:
     else:
         yt.unsubscribe_artists([channel_id])
     return {"channelId": channel_id, "subscribed": subscribed}
+
+
+def _podcast_playlist_id(podcast_id: str) -> str | None:
+    """Lista de YouTube del podcast (MPSPPL… → PL…), la que se guarda en la biblioteca."""
+    if podcast_id.startswith("MPSP"):
+        return podcast_id[4:]
+    return None
+
+
+def get_podcast_saved(podcast_id: str) -> dict:
+    """¿Está el podcast en la biblioteca? (None sin sesión de YouTube Music)."""
+    auth = get_authenticated_ytmusic()
+    if auth is None or not _podcast_playlist_id(podcast_id):
+        return {"podcastId": podcast_id, "saved": None}
+    saved = auth.get_podcast(podcast_id, limit=1).get("saved")
+    return {"podcastId": podcast_id, "saved": bool(saved) if saved is not None else None}
+
+
+def set_podcast_saved(podcast_id: str, saved: bool) -> dict:
+    playlist_id = _podcast_playlist_id(podcast_id)
+    if not playlist_id:
+        raise ValueError("No es un podcast")
+    _get_ytmusic(require_auth=True).rate_playlist(playlist_id, "LIKE" if saved else "INDIFFERENT")
+    return {"podcastId": podcast_id, "saved": saved}
+
+
+_related_cache: dict[str, tuple[float, dict]] = {}
+_RELATED_TTL = 3600
+
+
+def get_show_related(show_id: str, video_id: str | None = None) -> dict:
+    """Podcasts y episodios relacionados con un podcast o canal.
+
+    YouTube Music los da en la pestaña «Relacionado» de un episodio (como la de las canciones):
+    «Podcasts sugeridos» y «También te puede gustar». Se usa un episodio del programa.
+    """
+    import time
+
+    cached = _related_cache.get(show_id)
+    if cached and time.time() - cached[0] < _RELATED_TTL:
+        return cached[1]
+    empty: dict = {"podcasts": [], "episodes": []}
+    yt = _get_ytmusic()
+    if not video_id:
+        episodes = get_podcast_details(show_id)["episodes"]
+        video_id = next((e["videoId"] for e in episodes if e.get("videoId")), None)
+        if not video_id:
+            return empty
+    body = {"videoId": video_id, "isAudioOnly": True}
+    playlist_id = _podcast_playlist_id(show_id)
+    if playlist_id:
+        body["playlistId"] = playlist_id
+    response = yt._send_request("next", body)
+    browse_id = None
+    for tab in _find_key(response, "tabs") or []:
+        endpoint = ((tab.get("tabRenderer") or {}).get("endpoint") or {}).get("browseEndpoint") or {}
+        if str(endpoint.get("browseId", "")).startswith("MPPR"):
+            browse_id = endpoint["browseId"]
+    if not browse_id:
+        return empty
+    podcasts: list[dict] = []
+    episodes: list[dict] = []
+    seen: set[str] = {show_id, video_id}
+    for section in yt.get_song_related(browse_id):
+        contents = section.get("contents")
+        if not isinstance(contents, list):
+            continue
+        for item in contents:
+            # Las secciones se reconocen por su contenido: los títulos dependen del idioma
+            if item.get("podcastId") and item.get("browseId"):
+                if item["browseId"] in seen:
+                    continue
+                seen.add(item["browseId"])
+                channel = item.get("channel") or {}
+                podcasts.append({
+                    "podcastId": item["browseId"],
+                    "title": item.get("title", "Unknown Podcast"),
+                    "author": channel.get("name"),
+                    "authorId": channel.get("id"),
+                    "thumbnail": _thumb(item),
+                    "type": "podcast",
+                })
+            elif item.get("videoId") and item["videoId"] not in seen:
+                seen.add(item["videoId"])
+                # La duración viene como «1 hr 53 min»: sin ella, la app pide la exacta
+                episodes.append({**_format_podcast_episode(item, ""), "duration": None})
+    result = {"podcasts": podcasts, "episodes": episodes}
+    _related_cache[show_id] = (time.time(), result)
+    if len(_related_cache) > 200:
+        _related_cache.pop(next(iter(_related_cache)))
+    return result
 
 
 def _format_playlist_item(item: dict) -> dict:
