@@ -41,7 +41,7 @@ def test_jobs_download_in_parallel(app_env, monkeypatch):
     client.put("/api/settings/server", json={"parallel_downloads": 3}, headers=ADMIN)
     active, peak, lock = [0], [0], threading.Lock()
 
-    def fake(video_id, sponsorblock=None):
+    def fake(video_id, sponsorblock=None, **kw):
         from services.downloader import TMP_DIR
 
         with lock:

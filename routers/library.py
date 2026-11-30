@@ -31,6 +31,8 @@ class TrackInfo(BaseModel):
 class DownloadPlaylistRequest(BaseModel):
     playlist_name: str = Field(..., min_length=1, max_length=200)
     tracks: List[TrackInfo] = Field(..., max_length=5000)
+    # Solo audio (por defecto) o vídeo con audio
+    media: Literal["audio", "video"] = "audio"
 
 
 MAX_ACTIVE_JOBS_PER_USER = 10
@@ -47,6 +49,7 @@ def _check_job_quota() -> None:
 
 class SyncPlaylistRequest(BaseModel):
     playlist_name: Optional[str] = Field(None, max_length=200)
+    media: Literal["audio", "video"] = "audio"
 
 
 class CreatePlaylistRequest(BaseModel):
@@ -108,6 +111,7 @@ def download_playlist_to_server(request: DownloadPlaylistRequest):
     job = jobs.submit(
         request.playlist_name,
         [jobs.Track(t.videoId, t.title, t.artist) for t in request.tracks],
+        media=request.media,
     )
     return {"job_id": job.id, "status": job.status, "total": job.total}
 
@@ -124,7 +128,7 @@ def sync_playlist(playlist_id: str, request: Optional[SyncPlaylistRequest] = Non
         if t.get("videoId") and t["videoId"] not in known
     ]
     _check_job_quota()
-    job = jobs.submit(name, pending, job_type="sync")
+    job = jobs.submit(name, pending, job_type="sync", media=request.media if request else "audio")
     return {"job_id": job.id, "status": job.status, "total": job.total, "playlist_name": name}
 
 

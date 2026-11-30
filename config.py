@@ -21,7 +21,7 @@ if PYLIB_DIR.is_dir() and str(PYLIB_DIR) not in sys.path:
     sys.path.insert(0, str(PYLIB_DIR))
 
 # Carpetas internas de DATA_DIR que no son playlists
-INTERNAL_DIRS = {"_cache", "_tmp"}
+INTERNAL_DIRS = {"_cache", "_tmp", "_video"}
 
 # Token opcional para proteger la API. Vacío = API abierta.
 API_TOKEN = os.getenv("API_TOKEN", "").strip()
@@ -55,12 +55,14 @@ def _env_float(name: str, default: float) -> float:
 BACKUP_INTERVAL_HOURS = _env_float("BACKUP_INTERVAL_HOURS", 24)
 BACKUP_KEEP = max(1, int(_env_float("BACKUP_KEEP", 7)))
 
-AUDIO_EXTENSIONS = (".mp3", ".m4a", ".webm", ".opus", ".ogg", ".wav")
+# .mp4: descargas en vídeo (1.4.9); se reproducen como audio y la app puede mostrar el vídeo
+AUDIO_EXTENSIONS = (".mp3", ".m4a", ".webm", ".opus", ".ogg", ".wav", ".mp4")
+VIDEO_EXTENSIONS = (".mp4",)
 
 CONTENT_TYPES = {
     ".mp3": "audio/mpeg",
     ".m4a": "audio/mp4",
-    ".mp4": "audio/mp4",
+    ".mp4": "video/mp4",
     ".webm": "audio/webm",
     ".opus": "audio/ogg",
     ".ogg": "audio/ogg",

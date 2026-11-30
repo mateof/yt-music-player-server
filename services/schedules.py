@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 TICK_SECONDS = 60
 COOKIE_CHECK_HOURS = 6
 MAINTENANCE_MINUTES = 10
-_FIELDS = ("type", "source_id", "name", "interval_hours", "enabled", "max_episodes")
+_FIELDS = ("type", "source_id", "name", "interval_hours", "enabled", "max_episodes", "media")
 
 _stop = threading.Event()
 _thread: threading.Thread | None = None
@@ -42,6 +42,7 @@ def _to_dict(row) -> dict:
         "interval_hours": row["interval_hours"],
         "enabled": bool(row["enabled"]),
         "max_episodes": row["max_episodes"],
+        "media": row["media"] or "audio",
         "owner": row["owner"],
         "last_run": row["last_run"],
         "next_run": next_run.isoformat(timespec="seconds") if row["enabled"] else None,
@@ -70,6 +71,10 @@ def _validate(data: dict) -> dict:
         out["enabled"] = int(bool(data["enabled"]))
     if "max_episodes" in data:
         out["max_episodes"] = max(1, min(100, int(data["max_episodes"])))
+    if "media" in data:
+        if data["media"] not in ("audio", "video"):
+            raise ValueError("media debe ser 'audio' o 'video'")
+        out["media"] = data["media"]
     return out
 
 
@@ -83,16 +88,16 @@ def get(schedule_id: str) -> dict | None:
 
 
 def create(data: dict, owner: str) -> dict:
-    values = _validate({"enabled": True, "max_episodes": 5, **data})
+    values = _validate({"enabled": True, "max_episodes": 5, "media": "audio", **data})
     for required in ("type", "source_id", "name", "interval_hours"):
         if required not in values:
             raise ValueError(f"{required} requerido")
     sid = uuid.uuid4().hex[:12]
     db.execute(
-        "INSERT INTO schedules(id, type, source_id, name, interval_hours, enabled, max_episodes, owner) "
-        "VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO schedules(id, type, source_id, name, interval_hours, enabled, max_episodes, media, owner) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
         (sid, values["type"], values["source_id"], values["name"], values["interval_hours"],
-         values["enabled"], values["max_episodes"], owner),
+         values["enabled"], values["max_episodes"], values["media"], owner),
     )
     return get(sid)
 
@@ -153,6 +158,7 @@ def run_now(schedule_id: str) -> dict:
     job = jobs.submit(
         schedule["name"], pending, job_type="sync",
         source={"type": "schedule", "schedule_id": schedule_id}, user=user.name,
+        media=schedule["media"],
     )
     db.execute("UPDATE schedules SET last_run=?, last_job_id=? WHERE id=?", (db.now_iso(), job.id, schedule_id))
     if job.total == 0:
@@ -197,13 +203,19 @@ def tick() -> None:
 
 
 def maintenance() -> None:
-    """Tareas periódicas: copia de seguridad automática y limpieza de fiestas caducadas."""
+    """Tareas periódicas: copia de seguridad automática y limpieza de fiestas caducadas y de vídeos temporales."""
     from services import backups, party
 
     try:
         backups.maybe_auto_backup()
     except Exception:
         logger.exception("Copia de seguridad automática fallida")
+    try:
+        from services import video_cache
+
+        video_cache.cleanup()
+    except Exception:
+        logger.exception("Limpieza de vídeos temporales fallida")
     try:
         removed = party.cleanup_expired()
         if removed:

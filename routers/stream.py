@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
@@ -22,9 +22,11 @@ from services.downloader import (
     download_progress_file,
     download_track,
     get_audio_stream_url,
+    get_video_stream_url,
     invalidate_stream_url,
 )
 from services.ratelimit import RateLimiter
+from services.video_cache import cached_video, ensure_video
 
 logger = logging.getLogger(__name__)
 
@@ -302,12 +304,87 @@ def get_stream_info(video_id: str):
     return {k: info[k] for k in ("url", "contentType", "duration", "title")}
 
 
-@router.get("/download/{video_id}", dependencies=_heavy_limit)
-def download_audio(video_id: str, background_tasks: BackgroundTasks):
-    """Audio en el formato de descarga del servidor (MP3 320 kbps por defecto) con etiquetas y
-    carátula. Requiere ffmpeg."""
+@router.get("/video/{video_id}")
+async def stream_video(video_id: str, request: Request):
+    """Pista de vídeo (sin audio) para verla mientras suena el audio, con Range.
+
+    Se reenvía desde YouTube sin guardarla. Si YouTube no lo permite, se descarga a disco
+    (data/_video, se borra a las pocas horas) y se sirve desde ahí.
+    """
     validate_video_id(video_id)
-    path, filename = download_track(video_id)
+    cached = cached_video(video_id)
+    if cached:
+        return _file_response(cached)
+    try:
+        info = await run_in_threadpool(get_video_stream_url, video_id)
+    except Exception as e:
+        raise _stream_failed(video_id, e)
+    if not info:
+        raise HTTPException(status_code=404, detail="Este elemento no tiene vídeo")
+
+    range_header = request.headers.get("range")
+    upstream = None
+    for attempt in range(_UPSTREAM_ATTEMPTS):
+        try:
+            wait = info.get("availableAt", 0) - time.time()
+            if wait > 0:
+                await asyncio.sleep(min(wait + 0.2, _MAX_AVAILABLE_WAIT))
+            headers = {k: v for k, v in info["httpHeaders"].items() if k.lower() not in ("range", "accept-encoding")}
+            if range_header:
+                headers["Range"] = range_header
+            upstream = await _http.send(_http.build_request("GET", info["url"], headers=headers), stream=True)
+        except Exception as e:
+            logger.warning("Vídeo %s: no se pudo abrir el origen (%s)", video_id, e)
+            upstream = None
+            break
+        if upstream.status_code in (200, 206) or attempt == _UPSTREAM_ATTEMPTS - 1:
+            break
+        await upstream.aclose()
+        upstream = None
+        await asyncio.sleep(_UPSTREAM_RETRY_DELAY)
+
+    if upstream is not None and upstream.status_code in (200, 206):
+        headers = {k: upstream.headers[k] for k in _PASSTHROUGH_HEADERS if k in upstream.headers}
+        headers.setdefault("accept-ranges", "bytes")
+        headers["Cache-Control"] = "no-store"
+        return StreamingResponse(
+            upstream.aiter_raw(),
+            status_code=upstream.status_code,
+            media_type=info["contentType"],
+            headers=headers,
+            background=BackgroundTask(upstream.aclose),
+        )
+    if upstream is not None:
+        logger.warning("Vídeo %s: origen respondió %s, descargando a disco", video_id, upstream.status_code)
+        await upstream.aclose()
+    try:
+        path = await run_in_threadpool(ensure_video, video_id)
+    except Exception as e:
+        raise _stream_failed(video_id, e)
+    return _file_response(path)
+
+
+@router.get("/video/{video_id}/info")
+def video_info(video_id: str):
+    """¿Tiene vídeo de verdad? Y su tamaño (para reservar el hueco en la app)."""
+    validate_video_id(video_id)
+    try:
+        info = get_video_stream_url(video_id)
+    except Exception:
+        info = None
+    # Las canciones sin videoclip (art tracks) traen un «vídeo» cuadrado con la carátula fija
+    if not info or (info.get("width") and info.get("width") == info.get("height")):
+        return {"hasVideo": False}
+    return {"hasVideo": True, "width": info.get("width"), "height": info.get("height")}
+
+
+@router.get("/download/{video_id}", dependencies=_heavy_limit)
+def download_audio(video_id: str, background_tasks: BackgroundTasks,
+                   media: str = Query("audio", pattern="^(audio|video)$")):
+    """Audio en el formato de descarga del servidor (MP3 320 kbps por defecto) con etiquetas y
+    carátula, o con `media=video` el vídeo con su audio (mp4). Requiere ffmpeg."""
+    validate_video_id(video_id)
+    path, filename = download_track(video_id, media=media)
     background_tasks.add_task(cleanup_temp, path)
     return FileResponse(
         path=path,

@@ -206,6 +206,19 @@ SCHEMA = [
 ]
 
 
+# Columnas añadidas después de crear la tabla (se añaden si faltan al abrir la base de datos)
+COLUMNS = [
+    ("schedules", "media", "TEXT NOT NULL DEFAULT 'audio'"),  # 1.4.9: «audio» o «video»
+]
+
+
+def _add_columns(conn: sqlite3.Connection) -> None:
+    for table, column, decl in COLUMNS:
+        existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
 def close_conn() -> None:
     """Cierra todas las conexiones (de todos los hilos), p. ej. antes de sustituir app.db.
 
@@ -246,6 +259,7 @@ def get_conn() -> sqlite3.Connection:
         if _initialized_for != path:
             for stmt in SCHEMA:
                 conn.execute(stmt)
+            _add_columns(conn)
             _initialized_for = path
     _local.conn = conn
     _local.path = path
