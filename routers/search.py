@@ -77,6 +77,12 @@ def artist(channel_id: str):
     return get_artist(channel_id)
 
 
+@router.get("/artist/{channel_id}/{kind}")
+def artist_releases(channel_id: str, kind: Literal["albums", "singles"]):
+    """Todos los álbumes o sencillos y EP del artista (la ficha solo trae los primeros)."""
+    return {"results": yt.get_artist_releases(channel_id, kind)}
+
+
 @router.get("/album/{browse_id}")
 def album(browse_id: str):
     return get_album(browse_id)
