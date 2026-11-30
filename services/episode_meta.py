@@ -123,7 +123,7 @@ STALE = 30 * 24 * 3600  # las reproducciones cambian: se refrescan en segundo pl
 
 
 def stats(video_ids: list[str], wait: int = 40) -> dict[str, dict]:
-    """Reproducciones y fecha de cada canción (para la lista): las que falten se piden ya
+    """Reproducciones, fecha y duración exacta de cada canción (para la lista): las que falten se piden ya
     (hasta `wait`) y las antiguas se refrescan en segundo plano sin hacer esperar."""
     ids = list(dict.fromkeys(v for v in video_ids if v))
     ensure(ids, wait=wait)
@@ -135,7 +135,7 @@ def stats(video_ids: list[str], wait: int = 40) -> dict[str, dict]:
             continue
         if time.time() - (meta.get("at") or 0) > STALE:
             stale.append(v)
-        out[v] = {"views": meta.get("views"), "publishedAt": meta.get("date")}
+        out[v] = {"views": meta.get("views"), "publishedAt": meta.get("date"), "durationSeconds": meta.get("seconds")}
     with _lock:
         queue = [v for v in stale if v not in _pending]
         _pending.update(queue)
