@@ -1,6 +1,7 @@
 """Acceso a YouTube Music mediante ytmusicapi y formateo de respuestas."""
 
 import logging
+import re
 from datetime import date
 
 from ytmusicapi import YTMusic
@@ -60,6 +61,25 @@ def _album(item: dict) -> dict | None:
     return None
 
 
+_COUNT_RE = re.compile(r"^\s*([\d.,]+)\s*([KMB])?", re.I)
+_MULT = {"K": 1_000, "M": 1_000_000, "B": 1_000_000_000}
+
+
+def _count(text) -> int | None:
+    """Reproducciones de YouTube Music ("1.2M", "38K", "1,234 plays") como número."""
+    if isinstance(text, int):
+        return text or None
+    m = _COUNT_RE.match(str(text or ""))
+    if not m:
+        return None
+    num, suffix = m.group(1), (m.group(2) or "").upper()
+    try:
+        value = float(num.replace(",", "")) if suffix else int(num.replace(",", "").replace(".", ""))
+    except ValueError:
+        return None
+    return int(value * _MULT.get(suffix, 1)) or None
+
+
 def _format_song(song: dict, fallback_artist: str = "Unknown Artist") -> dict:
     artists = _artists(song)
     album = _album(song)
@@ -80,6 +100,9 @@ def _format_song(song: dict, fallback_artist: str = "Unknown Artist") -> dict:
         data["setVideoId"] = song["setVideoId"]
     if song.get("likeStatus"):
         data["likeStatus"] = song["likeStatus"]
+    views = _count(song.get("views"))
+    if views:
+        data["views"] = views  # álbumes, canciones del artista y vídeos de la búsqueda
     return data
 
 

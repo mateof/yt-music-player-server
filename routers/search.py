@@ -3,8 +3,9 @@
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
-from security import validate_video_id
+from security import VIDEO_ID_RE, validate_video_id
 from services import youtube_music as yt
 from services.youtube_music import (
     get_album,
@@ -137,6 +138,20 @@ def charts(country: str | None = Query(None, min_length=2, max_length=2)):
     from services.sponsorblock import server_settings
 
     return yt.get_charts(country or server_settings()["default_country"])
+
+
+class SongStatsRequest(BaseModel):
+    ids: list[str] = Field(..., max_length=100)
+
+
+@router.post("/songs/stats")
+def songs_stats(body: SongStatsRequest):
+    """Reproducciones de la comunidad (YouTube) de cada canción, para mostrarlas en las listas.
+    Se guardan en la base de datos: solo la primera vez cuesta (~1 s por canción, en paralelo)."""
+    from services import episode_meta
+
+    ids = [v for v in body.ids if VIDEO_ID_RE.match(v)]
+    return {"stats": episode_meta.stats(ids)}
 
 
 @router.get("/song/{video_id}/loudness")
