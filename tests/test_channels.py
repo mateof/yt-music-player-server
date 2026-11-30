@@ -70,3 +70,25 @@ def test_channel_search(app_env, monkeypatch):
     d = client.get("/api/search/category/channels", params={"q": "ibai"}).json()
     assert d["results"][0] == {"channelId": CID, "title": "Ibai", "handle": "@IbaiLlanos", "thumbnail": None, "type": "channel"}
     assert client.get("/api/search/all", params={"q": "ibai"}).json()["channels"][0]["channelId"] == CID
+
+
+def test_podcast_author_and_artist_channel(app_env, monkeypatch):
+    monkeypatch.setenv("DISABLE_SCHEDULER", "1")
+    client, _ = app_env("")
+    from services import youtube_music as yt
+
+    class Fake:
+        def get_podcast(self, pid, limit=None):
+            return {"title": "La Ruina", "author": {"name": "La Ruina", "id": CID}, "episodes": []}
+
+        def get_channel(self, cid):
+            raise KeyError("musicVisualHeaderRenderer")
+
+        def get_artist(self, cid):
+            return {"name": "Artista", "thumbnails": []}
+
+    monkeypatch.setattr(yt, "_get_ytmusic", lambda require_auth=False: Fake())
+    d = client.get("/api/podcasts/podcast/MPSPPLAQtkVJ-VkG1OZqjW3YtArZiaP5FnpmhI").json()
+    assert d["author"] == "La Ruina" and d["authorId"] == CID
+    info = client.get(f"/api/podcasts/channel/{CID}").json()
+    assert info["isArtist"] is True and info["title"] == "Artista"

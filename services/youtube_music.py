@@ -419,10 +419,12 @@ def _podcast_details(podcast_id: str, all_episodes: bool) -> dict:
     author = podcast.get("author", {})
     author_name = author.get("name", "Unknown") if isinstance(author, dict) else str(author or "Unknown")
     title = podcast.get("title", "Unknown Podcast")
+    author_id = author.get("id") if isinstance(author, dict) else None
     return {
         "podcastId": podcast_id,
         "title": title,
         "author": author_name,
+        "authorId": author_id if isinstance(author_id, str) and author_id.startswith("UC") else None,
         "description": podcast.get("description", ""),
         "thumbnail": _thumb(podcast),
         "episodes": [_format_podcast_episode(ep, title) for ep in podcast.get("episodes", [])],
@@ -506,7 +508,19 @@ def get_library_channels_list(limit: int = 100) -> list[dict]:
 
 
 def get_channel_info(channel_id: str) -> dict:
-    channel = _get_ytmusic().get_channel(channel_id)
+    try:
+        channel = _get_ytmusic().get_channel(channel_id)
+    except Exception:
+        # Los canales de artista tienen otra página: la app abre la de artista
+        artist = _get_ytmusic().get_artist(channel_id)
+        return {
+            "channelId": channel_id,
+            "title": artist.get("name", "Unknown Artist"),
+            "description": artist.get("description") or "",
+            "thumbnail": _thumb(artist),
+            "episodeCount": 0,
+            "isArtist": True,
+        }
     return {
         "channelId": channel_id,
         "title": channel.get("title", "Unknown Channel"),
