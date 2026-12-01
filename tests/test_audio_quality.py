@@ -63,7 +63,7 @@ def test_quality_endpoint(app_env, monkeypatch, tmp_path):
 
     # Reenviado desde YouTube: el formato de la extracción
     monkeypatch.setattr(stream, "get_cached_path", lambda vid: None)
-    monkeypatch.setattr(downloader, "peek_stream_info", lambda vid: YT_INFO)
+    monkeypatch.setattr(downloader, "peek_stream_info", lambda vid, compat=None: YT_INFO)
     r = client.get("/api/stream/aaaaaaaaaaa/quality")
     assert r.status_code == 200
     assert r.json()["source"] == "youtube" and r.json()["codec"] == "AAC-LC" and r.json()["formatId"] == "140"
@@ -77,9 +77,9 @@ def test_quality_endpoint(app_env, monkeypatch, tmp_path):
 
     # Sin extracción posible
     monkeypatch.setattr(stream, "get_cached_path", lambda vid: None)
-    monkeypatch.setattr(downloader, "peek_stream_info", lambda vid: None)
+    monkeypatch.setattr(downloader, "peek_stream_info", lambda vid, compat=None: None)
 
-    def boom(vid):
+    def boom(vid, compat=None):
         raise RuntimeError("no")
 
     monkeypatch.setattr(stream, "get_audio_stream_url", boom)
@@ -97,3 +97,18 @@ def test_local_quality_endpoint(app_env):
     assert r.json()["source"] == "local" and r.json()["container"] == "mp3" and r.json()["sizeBytes"] == 103
     assert client.get("/api/local/quality/Mi lista/%2e%2e").status_code in (400, 404)
     assert client.get("/api/local/quality/Mi lista/no.mp3").status_code == 404
+
+
+def test_remembered_format_for_cache(app_env, monkeypatch, tmp_path):
+    client, _ = app_env("")
+    from routers import stream
+    from services import downloader
+
+    q.remember("eeeeeeeeeee", {"ext": "webm", "acodec": "opus", "abr": 134.4, "asr": 48000, "audio_channels": 2, "format_id": "251"})
+    cached = tmp_path / "eeeeeeeeeee.webm"
+    cached.write_bytes(b"\0" * 10)
+    monkeypatch.setattr(stream, "get_cached_path", lambda vid: cached)
+    monkeypatch.setattr(downloader, "peek_stream_info", lambda vid, compat=None: None)
+    data = client.get("/api/stream/eeeeeeeeeee/quality").json()
+    assert data["source"] == "cache" and data["codec"] == "Opus" and data["bitrateKbps"] == 134
+    assert data["sampleRate"] == 48000 and data["formatId"] == "251" and data["sizeBytes"] == 10

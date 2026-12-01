@@ -318,7 +318,8 @@ def test_subsonic_youtube_playlists(client, monkeypatch):
 
     import routers.stream as stream_mod
 
-    async def fake_stream(video_id, request):
+    async def fake_stream(video_id, request, compat=None):
+        assert compat == "m4a"  # los clientes Subsonic esperan m4a
         return FResponse(content=video_id.encode(), media_type="audio/mp4")
 
     monkeypatch.setattr(stream_mod, "stream_audio", fake_stream)

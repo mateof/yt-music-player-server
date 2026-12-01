@@ -389,7 +389,7 @@ def _yt_song(song: dict, parent: str | None = None) -> dict:
         "album": album.get("name") if isinstance(album, dict) else None,
         "artist": song.get("artist") or UNKNOWN_ARTIST,
         "coverArt": YT_PREFIX + song["videoId"],
-        # yt-dlp prefiere m4a (ver downloader.AUDIO_FORMAT)
+        # Subsonic siempre recibe m4a (stream con compat=m4a)
         "contentType": "audio/mp4",
         "suffix": "m4a",
         "duration": _duration_seconds(song),
@@ -1028,7 +1028,8 @@ async def subsonic(method: str, request: Request):
         from routers.stream import stream_audio
 
         try:
-            return await stream_audio(params["id"][len(YT_PREFIX):], request)
+            # Los clientes Subsonic esperan m4a (ver _yt_song): siempre AAC
+            return await stream_audio(params["id"][len(YT_PREFIX):], request, compat="m4a")
         except HTTPException as e:
             return _error(params, 70 if e.status_code < 500 else 0, str(e.detail))
 

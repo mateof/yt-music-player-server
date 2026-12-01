@@ -107,6 +107,27 @@ def stream_format(info: dict) -> dict:
     }
 
 
+SCOPE = "audio_format"
+
+
+def remember(video_id: str, info: dict) -> None:
+    """Guarda el formato del audio descargado a la caché (mutagen no lee WebM/Opus)."""
+    import db
+
+    fmt = (info.get("requested_formats") or [info])[0]
+    db.set_setting(video_id, {
+        "ext": fmt.get("ext"), "acodec": fmt.get("acodec"), "abr": fmt.get("abr") or fmt.get("tbr"),
+        "asr": fmt.get("asr"), "channels": fmt.get("audio_channels"), "formatId": fmt.get("format_id"),
+    }, scope=SCOPE)
+
+
+def remembered(video_id: str) -> dict | None:
+    import db
+
+    data = db.get_setting(video_id, None, scope=SCOPE)
+    return stream_format(data) if data else None
+
+
 def merge(primary: dict, fallback: dict | None) -> dict:
     """Completa los huecos de `primary` con `fallback` (p. ej. WebM de la caché + datos de yt-dlp)."""
     if not fallback:

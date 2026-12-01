@@ -24,6 +24,7 @@ from services.downloader import (
     get_audio_stream_url,
     get_video_stream_url,
     invalidate_stream_url,
+    stream_format,
 )
 from services.ratelimit import RateLimiter
 from services.video_cache import cached_video, ensure_video
@@ -135,8 +136,8 @@ def _file_response(path) -> FileResponse:
     return FileResponse(path, media_type=content_type_for(path.suffix), headers={"Cache-Control": "private, max-age=3600"})
 
 
-async def _open_upstream(video_id: str, range_header: str | None) -> tuple[httpx.Response, dict]:
-    info = await run_in_threadpool(get_audio_stream_url, video_id)
+async def _open_upstream(video_id: str, range_header: str | None, compat: str | None = None) -> tuple[httpx.Response, dict]:
+    info = await run_in_threadpool(get_audio_stream_url, video_id, compat)
     wait = info.get("availableAt", 0) - time.time()
     if wait > 0:
         await asyncio.sleep(min(wait + 0.2, _MAX_AVAILABLE_WAIT))
@@ -148,9 +149,19 @@ async def _open_upstream(video_id: str, range_header: str | None) -> tuple[httpx
     return response, info
 
 
+def _compatible_cache(video_id: str, compat: str | None) -> Path | None:
+    """Fichero de la caché, si el cliente lo puede reproducir (con `compat=m4a`, solo m4a)."""
+    cached = get_cached_path(video_id)
+    if cached and compat == "m4a" and cached.suffix.lower() not in (".m4a", ".mp4"):
+        return None
+    return cached
+
+
 @router.get("/stream/{video_id}")
-async def stream_audio(video_id: str, request: Request):
-    """Audio con soporte de Range.
+async def stream_audio(video_id: str, request: Request, compat: str | None = Query(None, pattern="^m4a$")):
+    """Audio con soporte de Range, en el formato de reproducción del servidor.
+
+    `compat=m4a`: el cliente no reproduce Opus (Safari antiguo, clientes Subsonic): siempre AAC.
 
     - Si está en caché: se sirve el fichero (Range nativo).
     - Si no: se hace de proxy del stream de YouTube (arranque inmediato, seek
@@ -159,9 +170,11 @@ async def stream_audio(video_id: str, request: Request):
     """
     validate_video_id(video_id)
 
-    cached = get_cached_path(video_id)
+    cached = _compatible_cache(video_id, compat)
     if cached:
         return _file_response(cached)
+    # La caché guarda el formato del servidor: si el cliente necesita otro, el plan B no pasa por ella
+    own_format = compat is not None and stream_format(compat) != stream_format()
 
     range_header = request.headers.get("range")
     upstream = None
@@ -171,7 +184,7 @@ async def stream_audio(video_id: str, request: Request):
         # Tras esperar a available_at, un 403 puntual se reintenta con la misma URL
         # y, si persiste, con una URL nueva.
         for attempt in range(_UPSTREAM_ATTEMPTS):
-            upstream, info = await _open_upstream(video_id, range_header)
+            upstream, info = await _open_upstream(video_id, range_header, compat)
             if upstream.status_code != 403 or attempt == _UPSTREAM_ATTEMPTS - 1:
                 break
             await upstream.aclose()
@@ -202,7 +215,7 @@ async def stream_audio(video_id: str, request: Request):
 
     # Plan B: descargar a la caché sirviendo el audio mientras baja (si se pide desde el
     # principio); un salto (Range > 0) espera a la descarga completa para servir con Range.
-    if get_cache_settings()["enabled"] and _range_start(range_header) == 0:
+    if get_cache_settings()["enabled"] and not own_format and _range_start(range_header) == 0:
         response = await _progressive_response(video_id)
         if response is not None:
             return response
@@ -211,7 +224,7 @@ async def stream_audio(video_id: str, request: Request):
             return _file_response(cached)
         raise _stream_failed(video_id, upstream_error)
 
-    if get_cache_settings()["enabled"]:
+    if get_cache_settings()["enabled"] and not own_format:
         path = await run_in_threadpool(ensure_cached, video_id, download_audio_to)
         if path:
             return _file_response(path)
@@ -224,7 +237,7 @@ async def stream_audio(video_id: str, request: Request):
     TMP_DIR.mkdir(parents=True, exist_ok=True)
     temp_dir = tempfile.mkdtemp(dir=TMP_DIR)
     try:
-        path = await run_in_threadpool(download_audio_to, video_id, Path(temp_dir))
+        path = await run_in_threadpool(download_audio_to, video_id, Path(temp_dir), compat)
     except Exception as e:
         cleanup_temp(str(Path(temp_dir) / "x"))
         logger.warning("Stream %s: descarga fallida: %s", video_id, e)
@@ -298,22 +311,22 @@ def _safe_extract(video_id: str) -> None:
 
 
 @router.get("/stream/{video_id}/quality")
-async def stream_quality(video_id: str):
+async def stream_quality(video_id: str, compat: str | None = Query(None, pattern="^m4a$")):
     """Formato y calidad del audio de la canción tal como se sirve: desde la caché del servidor
     (se lee el fichero) o reenviado desde YouTube (el formato que eligió yt-dlp)."""
     from services import audio_quality
     from services.downloader import peek_stream_info
 
     validate_video_id(video_id)
-    cached = get_cached_path(video_id)
+    cached = _compatible_cache(video_id, compat)
     if cached:
         data = await run_in_threadpool(audio_quality.file_info, cached)
-        known = peek_stream_info(video_id)
-        data = audio_quality.merge(data, audio_quality.stream_format(known) if known else None)
+        known = peek_stream_info(video_id, compat)
+        data = audio_quality.merge(data, audio_quality.stream_format(known) if known else audio_quality.remembered(video_id))
         data["sizeBytes"] = cached.stat().st_size if cached.exists() else data.get("sizeBytes")
         return {"source": "cache", **data}
     try:
-        info = peek_stream_info(video_id) or await run_in_threadpool(get_audio_stream_url, video_id)
+        info = peek_stream_info(video_id, compat) or await run_in_threadpool(get_audio_stream_url, video_id, compat)
     except Exception as e:
         logger.info("Calidad de %s no disponible: %s", video_id, e)
         raise HTTPException(status_code=404, detail="Formato no disponible") from e

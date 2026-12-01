@@ -24,6 +24,9 @@ SERVER_DEFAULTS = {
     "download_format": "mp3", "download_bitrate": 320, "parallel_downloads": 2,
     # Descargas en vídeo (1.4.9): altura máxima
     "download_video_height": 720,
+    # Reproducción (1.4.14): formato del audio (m4a/opus) y, con YouTube Music Premium, la cuenta
+    # con la que se pide el audio en alta calidad (ver services/premium.py)
+    "stream_format": "m4a", "stream_premium": False, "stream_premium_user": None,
 }
 MAX_PARALLEL_DOWNLOADS = 4
 
@@ -57,6 +60,23 @@ def save_server_settings(changes: dict) -> dict:
         if changes["download_video_height"] not in VIDEO_HEIGHTS:
             raise ValueError("download_video_height debe ser " + ", ".join(map(str, VIDEO_HEIGHTS)))
         current["download_video_height"] = changes["download_video_height"]
+    if changes.get("stream_format") is not None:
+        from services.downloader import STREAM_FORMATS
+
+        if changes["stream_format"] not in STREAM_FORMATS:
+            raise ValueError("stream_format debe ser " + ", ".join(STREAM_FORMATS))
+        current["stream_format"] = changes["stream_format"]
+    if changes.get("stream_premium") is not None:
+        if changes["stream_premium"]:
+            from services import premium
+            from services.users import current_user
+
+            user = current_user()
+            if not premium.check(user).get("available"):
+                raise ValueError("La cuenta de YouTube Music conectada no tiene Premium")
+            current["stream_premium"], current["stream_premium_user"] = True, user.id
+        else:
+            current["stream_premium"], current["stream_premium_user"] = False, None
     if changes.get("parallel_downloads") is not None:
         current["parallel_downloads"] = max(1, min(MAX_PARALLEL_DOWNLOADS, int(changes["parallel_downloads"])))
     if changes.get("default_country"):
