@@ -308,7 +308,29 @@ def get_radio(video_id: str, limit: int = 50) -> list[dict]:
 
 
 def get_lyrics(video_id: str) -> dict | None:
-    yt = _get_ytmusic()
+    """Letra de la canción (sincronizada si la hay).
+
+    Se prueba primero con la sesión del usuario y, si con ella no sale letra o falla, sin sesión:
+    con algunas cuentas YouTube Music no devuelve la pestaña de letra o rechaza la petición.
+    """
+    auth = get_authenticated_ytmusic()
+    clients = [c for c in (auth, _ytmusic_public) if c is not None]
+    errors: list[Exception] = []
+    for client in clients:
+        try:
+            result = _lyrics_with(client, video_id)
+        except Exception as e:
+            errors.append(e)
+            logger.info("Letra de %s no disponible (%s): %s", video_id, "sesión" if client is auth else "pública", e)
+            continue
+        if result:
+            return result
+    if len(errors) == len(clients):
+        raise errors[-1]
+    return None
+
+
+def _lyrics_with(yt: YTMusic, video_id: str) -> dict | None:
     watch = yt.get_watch_playlist(videoId=video_id, limit=1)
     browse_id = watch.get("lyrics")
     if not browse_id:
