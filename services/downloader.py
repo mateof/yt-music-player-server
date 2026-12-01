@@ -93,6 +93,12 @@ def get_audio_stream_url(video_id: str) -> dict:
         "availableAt": fmt.get("available_at") or info.get("available_at") or 0,
         "duration": info.get("duration", 0),
         "title": info.get("title", "Unknown"),
+        # Calidad (para mostrarla en el reproductor)
+        "acodec": fmt.get("acodec"),
+        "abr": fmt.get("abr") or fmt.get("tbr"),
+        "asr": fmt.get("asr"),
+        "channels": fmt.get("audio_channels"),
+        "formatId": fmt.get("format_id"),
     }
     with _stream_info_lock:
         _stream_info_cache[video_id] = (now, result)
@@ -102,6 +108,13 @@ def get_audio_stream_url(video_id: str) -> dict:
                 if now - ts >= _STREAM_INFO_TTL:
                     _stream_info_cache.pop(key, None)
     return result
+
+
+def peek_stream_info(video_id: str) -> dict | None:
+    """Datos de la última extracción del audio, si siguen en memoria (sin extraer de nuevo)."""
+    with _stream_info_lock:
+        cached = _stream_info_cache.get(video_id)
+    return cached[1] if cached else None
 
 
 def invalidate_stream_url(video_id: str) -> None:

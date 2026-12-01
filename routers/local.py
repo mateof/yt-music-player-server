@@ -138,6 +138,14 @@ def stream_local_file(playlist_name: str, filename: str):
     return FileResponse(path, media_type=content_type_for(path.suffix))
 
 
+@router.get("/quality/{playlist_name}/{filename}")
+def local_quality(playlist_name: str, filename: str):
+    """Formato y calidad de un archivo de las descargas del servidor."""
+    from services import audio_quality
+
+    return {"source": "local", **audio_quality.file_info(_audio_file(playlist_name, filename))}
+
+
 @router.get("/cover/{playlist_name}/{filename}")
 def local_cover(playlist_name: str, filename: str):
     path = _audio_file(playlist_name, filename)

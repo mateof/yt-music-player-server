@@ -297,6 +297,29 @@ def _safe_extract(video_id: str) -> None:
         logger.debug("Prefetch %s: %s", video_id, e)
 
 
+@router.get("/stream/{video_id}/quality")
+async def stream_quality(video_id: str):
+    """Formato y calidad del audio de la canción tal como se sirve: desde la caché del servidor
+    (se lee el fichero) o reenviado desde YouTube (el formato que eligió yt-dlp)."""
+    from services import audio_quality
+    from services.downloader import peek_stream_info
+
+    validate_video_id(video_id)
+    cached = get_cached_path(video_id)
+    if cached:
+        data = await run_in_threadpool(audio_quality.file_info, cached)
+        known = peek_stream_info(video_id)
+        data = audio_quality.merge(data, audio_quality.stream_format(known) if known else None)
+        data["sizeBytes"] = cached.stat().st_size if cached.exists() else data.get("sizeBytes")
+        return {"source": "cache", **data}
+    try:
+        info = peek_stream_info(video_id) or await run_in_threadpool(get_audio_stream_url, video_id)
+    except Exception as e:
+        logger.info("Calidad de %s no disponible: %s", video_id, e)
+        raise HTTPException(status_code=404, detail="Formato no disponible") from e
+    return {"source": "youtube", **audio_quality.stream_format(info)}
+
+
 @router.get("/stream-info/{video_id}")
 def get_stream_info(video_id: str):
     validate_video_id(video_id)

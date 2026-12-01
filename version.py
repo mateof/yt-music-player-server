@@ -1,4 +1,4 @@
 """Version information for YouTube Music API."""
 
-__version__ = "1.4.12"
+__version__ = "1.4.13"
 __app_name__ = "YouTube Music API"
