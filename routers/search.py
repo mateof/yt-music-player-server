@@ -161,6 +161,24 @@ def songs_stats(body: SongStatsRequest):
     return {"stats": episode_meta.stats(ids)}
 
 
+@router.get("/song/{video_id}/credits")
+def song_credits(video_id: str):
+    """Año, intérpretes, autores, productores y sello (vacío para vídeos sin créditos)."""
+    from services import song_credits as credits
+
+    validate_video_id(video_id)
+    return credits.get(video_id)
+
+
+@router.post("/songs/years")
+def songs_years(body: SongStatsRequest):
+    """Año de cada canción para las listas (los de los créditos; se guardan: solo la primera vez cuesta)."""
+    from services import song_credits as credits
+
+    ids = [v for v in body.ids if VIDEO_ID_RE.match(v)]
+    return {"years": credits.years(ids)}
+
+
 @router.get("/song/{video_id}/loudness")
 def song_loudness(video_id: str):
     validate_video_id(video_id)
