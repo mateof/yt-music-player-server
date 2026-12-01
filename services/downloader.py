@@ -19,8 +19,17 @@ logger = logging.getLogger(__name__)
 
 TMP_DIR = DATA_DIR / "_tmp"
 
-# m4a primero: compatible con Safari/iOS; si no existe, el mejor audio disponible.
-AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio/best"
+# Formato de reproducción (Ajustes → Servidor): el audio original de YouTube, sin recodificar.
+# m4a (AAC): se reproduce en cualquier sitio. Opus (webm): algo más de calidad a la misma tasa.
+# Si no existe el preferido, el mejor audio disponible.
+STREAM_FORMATS = {
+    "m4a": "bestaudio[ext=m4a]/bestaudio/best",
+    "opus": "bestaudio[acodec=opus]/bestaudio/best",
+}
+DEFAULT_STREAM_FORMAT = "m4a"
+AUDIO_FORMAT = STREAM_FORMATS["m4a"]  # compatibilidad
+# Con YouTube Music Premium (ver services/premium.py): ~256 kbps
+_PREMIUM_FIRST = {"m4a": "141/", "opus": "774/"}
 
 _BASE_OPTS = {
     "quiet": True,
@@ -58,17 +67,71 @@ def sanitize_filename(filename: str, max_len: int = 200) -> str:
     return filename[:max_len] or "audio"
 
 
-def get_audio_stream_url(video_id: str) -> dict:
-    """URL directa del mejor audio (cacheada en memoria)."""
+def stream_format(compat: str | None = None) -> str:
+    """Formato de reproducción: el del servidor, o m4a si el cliente no reproduce Opus (`compat`)."""
+    if compat == "m4a":
+        return "m4a"
+    try:
+        from services.sponsorblock import server_settings
+
+        fmt = server_settings().get("stream_format", DEFAULT_STREAM_FORMAT)
+    except Exception:
+        fmt = DEFAULT_STREAM_FORMAT
+    return fmt if fmt in STREAM_FORMATS else DEFAULT_STREAM_FORMAT
+
+
+def _premium_user() -> str | None:
+    try:
+        from services import premium
+
+        return premium.active_user()
+    except Exception:
+        return None
+
+
+def _extract(video_id: str, opts: dict, download: bool, premium_prefix: str = "") -> dict:
+    """extract_info; con Premium activado, primero con la cuenta (y sus formatos) y, si falla, sin ella."""
+    user_id = _premium_user()
+    if user_id:
+        from services import premium
+
+        try:
+            with premium.cookiefile(user_id) as path:
+                if path:
+                    popts = {**opts, "cookiefile": path, "format": premium_prefix + opts["format"]} if premium_prefix \
+                        else {**opts, "cookiefile": path}
+                    with yt_dlp.YoutubeDL(popts) as ydl:
+                        return ydl.extract_info(_watch_url(video_id), download=download)
+        except Exception as e:
+            if download and opts.get("outtmpl"):
+                folder = os.path.dirname(str(opts["outtmpl"]))
+                for name in os.listdir(folder) if os.path.isdir(folder) else []:
+                    if name.startswith(video_id):
+                        try:
+                            os.unlink(os.path.join(folder, name))
+                        except OSError:
+                            pass
+            logger.warning("Audio Premium de %s no disponible (%s): se pide sin sesión", video_id, type(e).__name__)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        return ydl.extract_info(_watch_url(video_id), download=download)
+
+
+def _stream_key(video_id: str, compat: str | None) -> str:
+    return f"{video_id}|{stream_format(compat)}|{'p' if _premium_user() else ''}"
+
+
+def get_audio_stream_url(video_id: str, compat: str | None = None) -> dict:
+    """URL directa del audio en el formato de reproducción (cacheada en memoria)."""
     now = time.time()
+    key = _stream_key(video_id, compat)
+    fmt_key = stream_format(compat)
     with _stream_info_lock:
-        cached = _stream_info_cache.get(video_id)
+        cached = _stream_info_cache.get(key)
         if cached and now - cached[0] < _STREAM_INFO_TTL:
             return cached[1]
 
     with activity.track("extract", video_id) as op:
-        with yt_dlp.YoutubeDL({**_BASE_OPTS, "format": AUDIO_FORMAT}) as ydl:
-            info = ydl.extract_info(_watch_url(video_id), download=False)
+        info = _extract(video_id, {**_BASE_OPTS, "format": STREAM_FORMATS[fmt_key]}, False, _PREMIUM_FIRST[fmt_key])
         op.title = info.get("title") or op.title
         _remember_video(video_id, info)
 
@@ -101,7 +164,7 @@ def get_audio_stream_url(video_id: str) -> dict:
         "formatId": fmt.get("format_id"),
     }
     with _stream_info_lock:
-        _stream_info_cache[video_id] = (now, result)
+        _stream_info_cache[key] = (now, result)
         # Evitar crecimiento indefinido
         if len(_stream_info_cache) > 500:
             for key, (ts, _) in list(_stream_info_cache.items()):
@@ -110,16 +173,17 @@ def get_audio_stream_url(video_id: str) -> dict:
     return result
 
 
-def peek_stream_info(video_id: str) -> dict | None:
+def peek_stream_info(video_id: str, compat: str | None = None) -> dict | None:
     """Datos de la última extracción del audio, si siguen en memoria (sin extraer de nuevo)."""
     with _stream_info_lock:
-        cached = _stream_info_cache.get(video_id)
+        cached = _stream_info_cache.get(_stream_key(video_id, compat))
     return cached[1] if cached else None
 
 
 def invalidate_stream_url(video_id: str) -> None:
     with _stream_info_lock:
-        _stream_info_cache.pop(video_id, None)
+        for key in [k for k in _stream_info_cache if k.split("|", 1)[0] == video_id]:
+            _stream_info_cache.pop(key, None)
         _video_info_cache.pop(video_id, None)
 
 
@@ -228,7 +292,7 @@ def download_progress_file(video_id: str) -> Path | None:
     return None
 
 
-def download_audio_to(video_id: str, dest_dir: Path) -> Path:
+def download_audio_to(video_id: str, dest_dir: Path, compat: str | None = None) -> Path:
     """Descarga el audio original (sin recodificar) en `dest_dir/<video_id>.<ext>`.
 
     Sin "fixup": el fichero final es byte a byte lo que se va escribiendo en el ``.part``
@@ -239,15 +303,21 @@ def download_audio_to(video_id: str, dest_dir: Path) -> Path:
         _active_downloads[video_id] = temp_dir
     op = activity.start("download", video_id)
     try:
+        fmt = stream_format(compat)
         opts = {
             **_BASE_OPTS,
-            "format": AUDIO_FORMAT,
+            "format": STREAM_FORMATS[fmt],
             "outtmpl": os.path.join(temp_dir, "%(id)s.%(ext)s"),
             "fixup": "never",
             "progress_hooks": [activity.progress_hook(op)],
         }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.extract_info(_watch_url(video_id), download=True)
+        info = _extract(video_id, opts, True, _PREMIUM_FIRST[fmt])
+        try:
+            from services import audio_quality
+
+            audio_quality.remember(video_id, info)
+        except Exception:
+            pass
 
         downloaded = next((f for f in os.listdir(temp_dir) if f.startswith(video_id)), None)
         if not downloaded:
@@ -291,6 +361,8 @@ DOWNLOAD_FORMATS = {
              "bitrates": (), "default": None},
 }
 DEFAULT_FORMAT = "mp3"
+# Con Premium: la fuente de ~256 kbps (mp3 y aac recodifican desde la mejor que haya)
+_DOWNLOAD_PREMIUM_FIRST = {"mp3": "774/141/", "aac": "774/141/", "m4a": "141/", "opus": "774/"}
 
 # Descargas en vídeo (1.4.9): mp4 con H.264 + AAC (se ve en cualquier sitio) hasta esta altura
 VIDEO_HEIGHTS = (480, 720, 1080)
@@ -404,8 +476,7 @@ def _download_track(video_id: str, sponsorblock: bool | None, fmt: str, bitrate:
         },
     }
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(_watch_url(video_id), download=True)
+        info = _extract(video_id, opts, True, _DOWNLOAD_PREMIUM_FIRST.get(fmt, ""))
     except BaseException as e:
         activity.fail(op, e)
         shutil.rmtree(temp_dir, ignore_errors=True)

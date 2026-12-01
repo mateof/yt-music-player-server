@@ -162,6 +162,8 @@ class ServerSettingsBody(BaseModel):
     download_bitrate: Optional[int] = Field(None, ge=32, le=512)
     parallel_downloads: Optional[int] = Field(None, ge=1, le=8)
     download_video_height: Optional[int] = Field(None, ge=144, le=2160)
+    stream_format: Optional[str] = Field(None, max_length=8)
+    stream_premium: Optional[bool] = None
 
 
 class RecognizeSettingsBody(BaseModel):
@@ -188,6 +190,19 @@ def put_recognize_settings(body: RecognizeSettingsBody):
 @router.get("/api/settings/server")
 def get_server_settings():
     return sponsorblock.server_settings()
+
+
+@router.get("/api/settings/premium", dependencies=admin_only)
+def get_premium_status(refresh: bool = False):
+    """Si la cuenta de YouTube Music conectada (la del administrador) tiene Premium: la app solo
+    ofrece el audio en alta calidad si es así. Se comprueba como mucho una vez al día."""
+    from services import premium
+    from services.users import current_user
+
+    user = current_user()
+    status = premium.check(user, force=refresh)
+    s = sponsorblock.server_settings()
+    return {**status, "enabled": bool(s["stream_premium"]), "mine": s["stream_premium_user"] == user.id}
 
 
 @router.put("/api/settings/server", dependencies=admin_only)
