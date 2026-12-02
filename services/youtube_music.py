@@ -2,6 +2,9 @@
 
 import logging
 import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 from ytmusicapi import YTMusic
@@ -511,24 +514,58 @@ def rate_song(video_id: str, rating: str) -> dict:
 EPISODES_PAGE = 100
 _FULL_TTL = 15 * 60
 _full_cache: dict[str, tuple[float, dict]] = {}
-_full_lock = __import__("threading").Lock()
+_full_lock = threading.Lock()
+_full_building: dict[str, threading.Event] = {}
+
+
+def _full_fresh(key: str):
+    with _full_lock:
+        hit = _full_cache.get(key)
+    return hit[1] if hit and time.monotonic() - hit[0] < _FULL_TTL else None
 
 
 def _full_cached(key: str, build):
-    import time
+    """Valor de `build()` guardado 15 min; si ya lo está construyendo otro hilo, se espera a ese."""
+    while True:
+        value = _full_fresh(key)
+        if value is not None:
+            return value
+        with _full_lock:
+            event = _full_building.get(key)
+            owner = event is None
+            if owner:
+                event = _full_building[key] = threading.Event()
+        if owner:
+            break
+        if not event.wait(300) or _full_fresh(key) is None:
+            return build()  # el otro falló o tarda demasiado: se construye aquí
+    try:
+        value = build()
+        with _full_lock:
+            _full_cache[key] = (time.monotonic(), value)
+            if len(_full_cache) > 100:
+                for k, _ in sorted(_full_cache.items(), key=lambda kv: kv[1][0])[:20]:
+                    _full_cache.pop(k, None)
+        return value
+    finally:
+        with _full_lock:
+            _full_building.pop(key, None)
+        event.set()
 
-    now = time.monotonic()
+
+def _warm_full(show_id: str) -> None:
+    """Prepara en segundo plano la lista completa de episodios (para las páginas más profundas)."""
     with _full_lock:
-        hit = _full_cache.get(key)
-    if hit and now - hit[0] < _FULL_TTL:
-        return hit[1]
-    value = build()
-    with _full_lock:
-        _full_cache[key] = (now, value)
-        if len(_full_cache) > 100:
-            for k, _ in sorted(_full_cache.items(), key=lambda kv: kv[1][0])[:20]:
-                _full_cache.pop(k, None)
-    return value
+        if show_id in _full_building:
+            return
+
+    def run():
+        try:
+            get_podcast_details(show_id, all_episodes=True)
+        except Exception as e:
+            logger.info("Lista completa de %s: %s", show_id, e)
+
+    threading.Thread(target=run, name=f"episodes-{show_id[:12]}", daemon=True).start()
 
 
 def get_podcast_details(podcast_id: str, all_episodes: bool = False) -> dict:
@@ -547,19 +584,20 @@ def get_podcast_details(podcast_id: str, all_episodes: bool = False) -> dict:
     return {**data, "continuation": f"p:{count}" if more else None, "hasMore": more}
 
 
-def _podcast_details(podcast_id: str, all_episodes: bool) -> dict:
+def _podcast_details(podcast_id: str, all_episodes: bool, upto: int | None = None) -> dict:
+    """`upto`: al menos esos episodios (de un podcast) o la pestaña «Episodios» (de un canal)."""
     yt = _get_ytmusic()
     if podcast_id.startswith("UC"):
         try:
-            return _get_channel_as_podcast(yt, podcast_id, all_episodes)
+            return _get_channel_as_podcast(yt, podcast_id, all_episodes, tab=bool(upto))
         except Exception as e:
             logger.debug("No es un canal (%s), probando como podcast", e)
 
     try:
-        podcast = yt.get_podcast(podcast_id, limit=None if all_episodes else EPISODES_PAGE)
+        podcast = yt.get_podcast(podcast_id, limit=None if all_episodes else (upto or EPISODES_PAGE))
     except Exception:
         if "UC" in podcast_id:
-            return _get_channel_as_podcast(yt, podcast_id, all_episodes)
+            return _get_channel_as_podcast(yt, podcast_id, all_episodes, tab=bool(upto))
         raise
 
     author = podcast.get("author", {})
@@ -578,20 +616,25 @@ def _podcast_details(podcast_id: str, all_episodes: bool) -> dict:
     }
 
 
-def _get_channel_as_podcast(yt: YTMusic, channel_id: str, all_episodes: bool = False) -> dict:
+def _get_channel_as_podcast(yt: YTMusic, channel_id: str, all_episodes: bool = False, tab: bool = False) -> dict:
     """Canal como podcast.
 
     La portada trae ~10 episodios y la pestaña «Episodios» como mucho ~180 (YouTube Music no
     da más ni permite continuar). Con `all_episodes` se suman los de los podcasts del canal,
     que sí tienen la lista completa: primero los de la pestaña (los más recientes) y después
-    los que falten.
+    los que falten. Con `tab`, solo la pestaña (sin los podcasts, que pueden ser miles).
     """
+    if all_episodes:
+        # La misma pestaña con la que se han servido las primeras páginas: YouTube la devuelve
+        # cada vez en otro orden y, si no, al pasar a la lista completa se repetirían episodios
+        data = _channel_tab(channel_id)
+        return {**data, "episodes": _with_channel_podcasts(channel_id, data)}
     channel = yt.get_channel(channel_id)
     title = channel.get("title", "Unknown Channel")
     params = (channel.get("episodes") or {}).get("params")
     podcasts = [p["browseId"] for p in (channel.get("podcasts") or {}).get("results", []) if p.get("browseId")]
     episodes = [_format_channel_episode(ep, title) for ep in (channel.get("episodes") or {}).get("results", [])]
-    if all_episodes:
+    if tab:
         if params:
             try:
                 result = yt.get_channel_episodes(channel_id, params=params)
@@ -600,17 +643,6 @@ def _get_channel_as_podcast(yt: YTMusic, channel_id: str, all_episodes: bool = F
                     episodes = [_format_channel_episode(ep, title) for ep in items]
             except Exception as e:
                 logger.info("Episodios del canal %s: %s", channel_id, e)
-        seen = {e["videoId"] for e in episodes}
-        for pid in podcasts[:10]:
-            try:
-                extra = get_podcast_details(pid, all_episodes=True)["episodes"]
-            except Exception as e:
-                logger.info("Podcast %s del canal %s: %s", pid, channel_id, e)
-                continue
-            for e in extra:
-                if e.get("videoId") and e["videoId"] not in seen:
-                    seen.add(e["videoId"])
-                    episodes.append({**e, "artist": title})
     return {
         "podcastId": channel_id,
         "title": title,
@@ -625,13 +657,80 @@ def _get_channel_as_podcast(yt: YTMusic, channel_id: str, all_episodes: bool = F
     }
 
 
+def _channel_tab(channel_id: str) -> dict:
+    """Canal con su pestaña «Episodios» (guardada como la lista completa)."""
+    return _full_cached(f"tab:{channel_id}", lambda: _get_channel_as_podcast(_get_ytmusic(), channel_id, tab=True))
+
+
+def _with_channel_podcasts(channel_id: str, data: dict) -> list[dict]:
+    """Episodios de la pestaña y, detrás, los de los podcasts del canal que falten."""
+    episodes = list(data["episodes"])
+    seen = {e["videoId"] for e in episodes}
+
+    def podcast_episodes(pid: str) -> list[dict]:
+        try:
+            return get_podcast_details(pid, all_episodes=True)["episodes"]
+        except Exception as e:
+            logger.info("Podcast %s del canal %s: %s", pid, channel_id, e)
+            return []
+
+    # A la vez (uno a uno eran >10 s en canales con muchos podcasts); en el orden del canal
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        lists = list(pool.map(podcast_episodes, (data.get("podcasts") or [])[:10]))
+    for extra in lists:
+        for e in extra:
+            if e.get("videoId") and e["videoId"] not in seen:
+                seen.add(e["videoId"])
+                episodes.append({**e, "artist": data["title"]})
+    return episodes
+
+
+def _partial_episodes(show_id: str, need: int) -> tuple[list[dict], bool]:
+    """Episodios hasta `need` sin bajar la lista completa, y si con ellos están todos.
+
+    Podcast: los `need` primeros. Canal: la pestaña «Episodios» (~180, guardada como la lista
+    completa); los de sus podcasts solo vienen con la lista completa.
+    """
+    data = None
+    if show_id.startswith("UC"):
+        try:
+            data = _channel_tab(show_id)
+        except Exception as e:
+            logger.debug("No es un canal (%s), probando como podcast", e)
+    if data is None:
+        data = _podcast_details(show_id, False, upto=need)
+    episodes = data["episodes"]
+    if data["type"] == "channel":
+        return episodes, not data.get("podcasts")
+    return episodes, len(episodes) < need
+
+
 def get_show_episodes_page(show_id: str, continuation: str | None) -> dict:
-    """Siguiente página de episodios de un podcast o canal (`continuation` = "p:<posición>")."""
+    """Siguiente página de episodios de un podcast o canal (`continuation` = "p:<posición>").
+
+    La lista completa puede tardar mucho (miles de episodios, o los de todos los podcasts de un
+    canal): mientras se prepara en segundo plano, las páginas salen de lo que se baja enseguida.
+    """
     try:
-        offset = int((continuation or "").removeprefix("p:"))
+        offset = max(0, int((continuation or "").removeprefix("p:")))
     except ValueError:
         offset = 0
-    full = get_podcast_details(show_id, all_episodes=True)["episodes"]
+    full = _full_fresh(show_id)
+    if full is None:
+        _warm_full(show_id)
+        try:
+            episodes, complete = _partial_episodes(show_id, offset + EPISODES_PAGE)
+        except Exception as e:
+            logger.info("Página de episodios de %s: %s", show_id, e)
+            episodes, complete = [], False
+        if offset < len(episodes) or complete:
+            page = episodes[offset:offset + EPISODES_PAGE]
+            nxt = offset + len(page)
+            more = nxt < len(episodes) or not complete
+            return {"episodes": page, "continuation": f"p:{nxt}" if more else None, "hasMore": more,
+                    "total": len(episodes) if complete else None}
+        full = get_podcast_details(show_id, all_episodes=True)
+    full = full["episodes"]
     page = full[offset:offset + EPISODES_PAGE]
     nxt = offset + len(page)
     more = nxt < len(full)
