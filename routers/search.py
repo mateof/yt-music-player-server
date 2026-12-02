@@ -170,6 +170,15 @@ def song_credits(video_id: str):
     return credits.get(video_id)
 
 
+@router.get("/song/{video_id}/album")
+def song_album(video_id: str):
+    """Álbum de la canción ({name, id} o null) para las que llegan sin él (charts, radios, vídeos…)."""
+    from services import song_album as albums
+
+    validate_video_id(video_id)
+    return {"album": albums.get(video_id)}
+
+
 @router.post("/songs/years")
 def songs_years(body: SongStatsRequest):
     """Año de cada canción para las listas (los de los créditos; se guardan: solo la primera vez cuesta)."""
