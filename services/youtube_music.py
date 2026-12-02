@@ -275,8 +275,49 @@ def _find_grid_items(node) -> list[dict]:
     return []
 
 
+def _same_title(a: str | None, b: str | None) -> bool:
+    norm = lambda s: re.sub(r"\W+", " ", (s or "").casefold()).strip()  # noqa: E731
+    return norm(a) == norm(b)
+
+
+def _album_audio_tracks(yt: YTMusic, album: dict) -> None:
+    """Cambia los videoclips del álbum por la pista de audio de ese tema.
+
+    En los álbumes con videoclips (OMV), YouTube pone el vídeo en lugar de la pista: dura otra cosa
+    y, si el álbum trae otra versión del mismo tema (12", remezcla…), las dos llevan el mismo vídeo.
+    La lista de audio del álbum (`audioPlaylistId`, OLAK5uy…) tiene la pista de cada tema, la que
+    suena en YouTube Music. Solo se pide si hay algún tema que no es pista de audio.
+    """
+    tracks = [t for t in album.get("tracks") or [] if t.get("videoId")]
+    swap = [i for i, t in enumerate(tracks) if t.get("videoType") and t["videoType"] != "MUSIC_VIDEO_TYPE_ATV"]
+    if not swap or not album.get("audioPlaylistId"):
+        return
+    try:
+        audio = [t for t in yt.get_playlist(album["audioPlaylistId"], limit=None).get("tracks") or [] if t.get("videoId")]
+    except Exception as e:
+        logger.info("Sin lista de audio del álbum %s: %s", album.get("audioPlaylistId"), e)
+        return
+    used = {t["videoId"] for t in tracks}
+    for i in swap:
+        t = tracks[i]
+        # La misma posición si cuadra; si no, el tema con el mismo título y duración
+        candidates = ([audio[i]] if i < len(audio) else []) + audio
+        for a in candidates:
+            if a["videoId"] in used or not _same_title(a.get("title"), t.get("title")):
+                continue
+            if t.get("duration_seconds") and a.get("duration_seconds") and abs(t["duration_seconds"] - a["duration_seconds"]) > 3:
+                continue
+            used.add(a["videoId"])
+            t["videoId"] = a["videoId"]
+            t["videoType"] = a.get("videoType") or "MUSIC_VIDEO_TYPE_ATV"
+            t.pop("views", None)  # eran las del videoclip
+            break
+
+
 def get_album(browse_id: str) -> dict:
-    album = _get_ytmusic().get_album(browse_id)
+    yt = _get_ytmusic()
+    album = yt.get_album(browse_id)
+    _album_audio_tracks(yt, album)
     artists = _artists(album)
     artist_name = ", ".join(a["name"] for a in artists) if artists else "Unknown Artist"
     thumbnail = _thumb(album)
