@@ -21,7 +21,7 @@ if PYLIB_DIR.is_dir() and str(PYLIB_DIR) not in sys.path:
     sys.path.insert(0, str(PYLIB_DIR))
 
 # Carpetas internas de DATA_DIR que no son playlists
-INTERNAL_DIRS = {"_cache", "_tmp", "_video"}
+INTERNAL_DIRS = {"_cache", "_tmp", "_video", "_previews"}
 
 # Token opcional para proteger la API. Vacío = API abierta.
 API_TOKEN = os.getenv("API_TOKEN", "").strip()

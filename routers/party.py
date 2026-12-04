@@ -14,8 +14,11 @@ public_router = APIRouter(prefix="/api/party", tags=["party"])
 # Invitados: sondeo cada pocos segundos -> límite generoso; altas y escrituras, más estricto.
 _read_limiter = ratelimit.RateLimiter(240, 60)
 _write_limiter = ratelimit.RateLimiter(60, 60)
+# Muestras: cada una puede lanzar yt-dlp + ffmpeg en el servidor
+_preview_limiter = ratelimit.RateLimiter(20, 60)
 read_limit = [Depends(ratelimit.limit(_read_limiter))]
 write_limit = [Depends(ratelimit.limit(_read_limiter)), Depends(ratelimit.limit(_write_limiter))]
+preview_limit = [Depends(ratelimit.limit(_read_limiter)), Depends(ratelimit.limit(_preview_limiter))]
 
 
 def _call(fn, *args, request: Request | None = None):
@@ -97,19 +100,58 @@ def join_party(code: str, body: JoinBody, request: Request):
 
 @public_router.get("/{code}/search", dependencies=write_limit)
 def search_party(code: str, q: str = Query(..., min_length=1, max_length=200)):
+    from services import youtube_music as yt
+
+    return _as_owner(code, lambda: yt.search_songs(q, limit=20))  # búsqueda con la cuenta del anfitrión
+
+
+def _as_owner(code: str, fn):
+    """Ejecuta `fn` con la cuenta del anfitrión, si la fiesta deja buscar a los invitados."""
     owner_id, allowed = _call(party.owner_of, code)
     if not allowed:
         raise HTTPException(status_code=403, detail="El anfitrión no permite buscar")
     owner = users.user_by_id(owner_id)
     if owner is None:
         raise HTTPException(status_code=404, detail="Fiesta no encontrada")
-    from services import youtube_music as yt
-
-    token = users.set_current_user(owner)  # búsqueda con la cuenta del anfitrión
+    token = users.set_current_user(owner)
     try:
-        return yt.search_songs(q, limit=20)
+        return fn()
     finally:
         users.reset_current_user(token)
+
+
+@public_router.get("/{code}/suggestions", dependencies=read_limit)
+def party_suggestions(code: str, country: str = Query("ZZ", max_length=2)):
+    """Sugerencias para los invitados: parecidas a lo que suena, lo más escuchado y tendencias."""
+    from services import party_preview
+
+    data = _call(party.get_public, code, None)
+    seed = (data.get("now_playing") or {}).get("videoId") or next((i["videoId"] for i in data["queue"]), None)
+    taken = {i["videoId"] for i in data["queue"]} | ({seed} if seed else set())
+    out = _as_owner(code, lambda: party_preview.suggestions(seed, country))
+    return {**out, "forParty": [s for s in out["forParty"] if s["videoId"] not in taken]}
+
+
+@public_router.get("/{code}/preview/{video_id}", dependencies=preview_limit)
+def party_preview_audio(
+    code: str,
+    video_id: str,
+    title: str = Query("", max_length=300),
+    artist: str = Query("", max_length=300),
+    duration: Optional[float] = Query(None, ge=0, le=36000),
+):
+    """Muestra corta (20–30 s) para que el invitado compruebe la canción antes de añadirla."""
+    validate_video_id(video_id)
+    from fastapi.responses import FileResponse
+
+    from config import content_type_for
+    from services import party_preview
+
+    try:
+        path = _as_owner(code, lambda: party_preview.get_preview(video_id, title, artist, duration))
+    except RuntimeError:
+        raise HTTPException(status_code=502, detail="No se pudo preparar la muestra")
+    return FileResponse(path, media_type=content_type_for(path.suffix), headers={"Cache-Control": "private, max-age=86400"})
 
 
 @public_router.post("/{code}/tracks", dependencies=write_limit)

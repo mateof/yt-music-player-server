@@ -21,6 +21,7 @@ TTL = 24 * 3600
 # Solo lectura de medios (lo que la app pone en <audio>, <img> y enlaces de descarga)
 MEDIA_PATHS = (
     "/api/stream/",
+    "/api/preview/",
     "/api/video/",
     "/api/download/",
     "/api/local/stream/",

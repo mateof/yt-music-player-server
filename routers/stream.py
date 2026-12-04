@@ -157,6 +157,24 @@ def _compatible_cache(video_id: str, compat: str | None) -> Path | None:
     return cached
 
 
+@router.get("/preview/{video_id}", dependencies=_heavy_limit)
+async def preview_audio(
+    video_id: str,
+    title: str = Query("", max_length=300),
+    artist: str = Query("", max_length=300),
+    duration: float | None = Query(None, ge=0, le=36000),
+):
+    """Muestra corta de la canción (Deezer si la tiene; si no, 20 s recortados). Ver services/party_preview."""
+    validate_video_id(video_id)
+    from services import party_preview
+
+    try:
+        path = await run_in_threadpool(party_preview.get_preview, video_id, title, artist, duration)
+    except RuntimeError:
+        raise HTTPException(status_code=502, detail="No se pudo preparar la muestra")
+    return FileResponse(path, media_type=content_type_for(path.suffix), headers={"Cache-Control": "private, max-age=86400"})
+
+
 @router.get("/stream/{video_id}")
 async def stream_audio(video_id: str, request: Request, compat: str | None = Query(None, pattern="^m4a$")):
     """Audio con soporte de Range, en el formato de reproducción del servidor.
