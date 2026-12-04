@@ -412,6 +412,34 @@ def get_library_playlists(limit: int = 500) -> list[dict]:
     return [_format_playlist(p) for p in playlists]
 
 
+def _find_renderers(node, name: str):
+    """Todos los `name` (renderers de YouTube) que haya en una respuesta, a cualquier profundidad."""
+    if isinstance(node, dict):
+        if name in node:
+            yield node[name]
+        for v in node.values():
+            yield from _find_renderers(v, name)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _find_renderers(v, name)
+
+
+def get_playlists_containing(video_id: str) -> list[str]:
+    """Playlists propias que ya contienen la canción.
+
+    Es lo que consulta YouTube Music al abrir «Guardar en playlist» (`playlist/get_add_to_playlist`):
+    una sola petición y marca cada playlist con `containsSelectedVideos` = ALL / NONE.
+    ytmusicapi no lo expone, así que se llama a su `_send_request`.
+    """
+    yt = _get_ytmusic(require_auth=True)
+    response = yt._send_request("playlist/get_add_to_playlist", {"videoIds": [video_id]})
+    return [
+        r["playlistId"]
+        for r in _find_renderers(response, "playlistAddToOptionRenderer")
+        if isinstance(r, dict) and r.get("playlistId") and r.get("containsSelectedVideos") == "ALL"
+    ]
+
+
 def get_liked_songs(limit: int = 5000) -> dict:
     liked = _get_ytmusic(require_auth=True).get_liked_songs(limit=limit)
     tracks = [t for t in liked.get("tracks") or [] if t.get("videoId")]

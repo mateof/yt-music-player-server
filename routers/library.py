@@ -83,6 +83,13 @@ def library_playlists(limit: int = Query(500, ge=1, le=1000)):
     return {"playlists": get_library_playlists(limit=limit)}
 
 
+@router.get("/playlists/containing/{video_id}")
+def library_playlists_containing(video_id: str):
+    """Ids de las playlists propias que ya tienen la canción (para el diálogo «Añadir a playlist»)."""
+    validate_video_id(video_id)
+    return {"playlistIds": yt.get_playlists_containing(video_id)}
+
+
 @router.get("/liked-songs")
 def library_liked_songs(limit: int = Query(5000, ge=1, le=10000)):
     return get_liked_songs(limit=limit)
