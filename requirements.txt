@@ -1,4 +1,8 @@
 fastapi>=0.115,<1.0
+# FastAPI ≥ 0.165 trae telemetría propia y llama a opentelemetry._logs.get_logger con argumentos
+# posicionales que la 1.46.0 ya no admite: todas las peticiones fallan con TypeError.
+# Quitar el tope cuando FastAPI o OpenTelemetry lo corrijan.
+opentelemetry-api<1.46
 starlette>=0.40
 uvicorn[standard]>=0.30,<1.0
 ytmusicapi>=1.12.4,<2.0

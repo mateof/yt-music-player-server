@@ -35,7 +35,9 @@ jobs:
           load: true
           tags: yt-music-api:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # En los PR GitHub puede negar la escritura en la caché («token has no writable scopes»):
+          # sin caché la imagen se construye igual, no debe tumbar el job
+          cache-to: type=gha,mode=max,ignore-error=true
       - name: Smoke test
         run: |
           mkdir -p data userdata && sudo chown root:root data userdata
