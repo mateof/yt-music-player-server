@@ -9,8 +9,15 @@ router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
 
 def _visible(job: dict | None) -> bool:
+    """Cada uno ve las suyas (por id; las anteriores a la 1.4.22, por nombre). Sin dueño: solo admins."""
     user = current_user()
-    return job is not None and (user.is_admin or job.get("user") in (None, user.name))
+    if job is None:
+        return False
+    if user.is_admin:
+        return True
+    if job.get("user_id"):
+        return job["user_id"] == user.id
+    return job.get("user") is not None and job.get("user") == user.name
 
 
 @router.get("")

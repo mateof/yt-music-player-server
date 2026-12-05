@@ -85,5 +85,16 @@ def login_options(request: Request):
 
 
 @public_router.post("/login/verify", dependencies=login_limit)
-def login_verify(body: LoginVerifyBody):
-    return _call(passkeys.login_verify, body.challenge_id, body.credential)
+def login_verify(body: LoginVerifyBody, request: Request):
+    from services import audit, hardening
+
+    ip = audit.request_ip(request)
+    try:
+        out = _call(passkeys.login_verify, body.challenge_id, body.credential)
+    except HTTPException as e:
+        if e.status_code in (400, 401, 403, 404):
+            hardening.record_auth_failure(ip or "", "passkey")
+        raise
+    user = out.get("user") if isinstance(out, dict) else None
+    audit.log("login.passkey", ip=ip, user_id=(user or {}).get("id"), user_name=(user or {}).get("name"))
+    return out

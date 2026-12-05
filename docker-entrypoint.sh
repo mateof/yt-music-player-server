@@ -14,6 +14,8 @@ if [ "$(id -u)" = "0" ]; then
             chown -R "$PUID:$PGID" "$dir"
         fi
     done
+    # Credenciales (cookies de YouTube, base de datos, copias): solo para el usuario de la app
+    chmod 700 "$USERDATA_DIR"
     exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$@"
 fi
 

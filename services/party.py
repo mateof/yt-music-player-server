@@ -8,7 +8,9 @@ from datetime import datetime, timedelta, timezone
 
 import db
 
-CODE_RE = re.compile(r"^[A-Z0-9]{6}$")
+# 8 caracteres desde la 1.4.23 (≈2,8·10^12 combinaciones); las fiestas ya abiertas con 6 siguen valiendo
+CODE_RE = re.compile(r"^[A-Z0-9]{6,10}$")
+CODE_LENGTH = 8
 CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 EXPIRE_HOURS = 24
 MAX_GUESTS = 300
@@ -119,7 +121,7 @@ def create(owner: str, name: str | None, allow_guests_search: bool, max_per_gues
         )
         return get_for_owner(owner)
     for _ in range(20):
-        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
+        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
         if not db.query_one("SELECT 1 FROM party WHERE code=?", (code,)):
             break
     now = db.now_iso()

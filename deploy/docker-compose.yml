@@ -12,7 +12,9 @@ services:
     image: ghcr.io/mateof/yt-music-player-server:latest
     container_name: yt-music-api
     ports:
-      - "8000:8000"
+      # Solo en esta máquina: a Internet se sale por un proxy inverso con HTTPS (ver README.md y
+      # docker-compose.caddy.yml). Docker se salta el cortafuegos: "8000:8000" lo dejaría abierto.
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./data:/app/data
       - ./userdata:/app/userdata
@@ -34,5 +36,20 @@ services:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      # IP exacta del proxy inverso tal como la ve el contenedor (nunca rangos enteros)
+      - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}
+    # Endurecimiento del contenedor: sin escalar privilegios y solo las capacidades que necesita el
+    # arranque (ajustar el dueño de los volúmenes y pasar a PUID:PGID); la app corre sin ninguna
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+    pids_limit: 512
     # Necesario para «Reiniciar» desde la app (actualizar yt-dlp, aplicar restauraciones)
     restart: unless-stopped

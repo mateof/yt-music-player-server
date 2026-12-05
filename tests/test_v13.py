@@ -110,7 +110,7 @@ def test_party_flow(client, monkeypatch):
     c, _ = client
     party = c.post("/api/party", json={"name": "Cumple", "max_per_guest": 2}, headers=ADMIN).json()
     code = party["code"]
-    assert len(code) == 6 and party["queue"] == [] and party["now_playing"] is None
+    assert len(code) == 8 and party["queue"] == [] and party["now_playing"] is None
     assert c.get("/api/party", headers=ADMIN).json()["code"] == code
     # sin token: sólo con el código
     assert c.get(f"/api/party/{code}").json()["name"] == "Cumple"
@@ -604,7 +604,7 @@ def test_passkeys(client, monkeypatch):
     assert data["user"] == {"id": "admin", "name": "admin", "is_admin": True} and data["expires_at"]
     session = {"X-API-Key": data["token"]}
     assert c.get("/api/me", headers=session).json()["name"] == "admin"
-    assert c.get(f"/api/me?api_key={data['token']}").status_code == 200
+    assert c.get("/api/me", headers={"X-API-Key": data["token"]}).status_code == 200
     assert c.get("/api/auth/passkeys", headers=ADMIN).json()[0]["last_used"]
     # el token de sesión también vale para el WebSocket
     with c.websocket_connect(f"/api/ws?api_key={data['token']}") as ws:

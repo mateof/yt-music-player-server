@@ -7,6 +7,7 @@ por primera vez `get_conn()`.
 import json
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -227,6 +228,19 @@ SCHEMA = [
         PRIMARY KEY (user_id, period)
     )
     """,
+    # 1.4.23: registro de seguridad (ver services/audit.py)
+    """
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        action TEXT NOT NULL,
+        ok INTEGER NOT NULL DEFAULT 1,
+        user_id TEXT,
+        user_name TEXT,
+        ip TEXT,
+        detail TEXT
+    )
+    """,
 ]
 
 
@@ -278,8 +292,18 @@ def get_conn() -> sqlite3.Connection:
     config.USERDATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=30000")
+    # Cambiar el modo de diario no espera a que otra conexión termine de escribir (da «database is
+    # locked» al momento): solo si hace falta y reintentando un poco
+    for attempt in range(50):
+        try:
+            if str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() != "wal":
+                conn.execute("PRAGMA journal_mode=WAL")
+            break
+        except sqlite3.OperationalError:
+            if attempt == 49:
+                raise
+            time.sleep(0.1)
     with _init_lock:
         if _initialized_for != path:
             for stmt in SCHEMA:

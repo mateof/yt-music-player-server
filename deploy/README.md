@@ -17,6 +17,22 @@ Deploy YouTube Music API using Docker and the image published in GitHub Containe
 4. Log in to YouTube Music from the frontend (user icon) by pasting your `music.youtube.com` cookies.
    They are stored in `userdata/browser.json`.
 
+## Exposing it to the Internet
+
+Use `docker-compose.caddy.yml` instead of `docker-compose.yml`. Create a `.env` file with your domain and a
+long token (`DOMAIN=music.example.com` and `API_TOKEN=` followed by the output of `openssl rand -hex 32`),
+then run `docker compose -f docker-compose.caddy.yml up -d`.
+
+- [Caddy](https://caddyserver.com) gets a Let's Encrypt certificate and serves HTTPS (with HSTS).
+- The app publishes no port: only Caddy reaches it, through an internal network with fixed IPs, and
+  `FORWARDED_ALLOW_IPS` points exactly to Caddy, so nobody can fake their IP.
+- Keep account sign-up as *invite only* (*Administration → Users*).
+- Docker publishes ports even if the host firewall (ufw/firewalld) blocks them: never publish `8000`
+  on all interfaces. The plain `docker-compose.yml` publishes it only on `127.0.0.1`.
+- With another proxy (nginx, Traefik…) on the same host, set `FORWARDED_ALLOW_IPS` to the proxy's IP **as
+  the container sees it** (check *Server status → Security → Security log*: failed logins must show the real
+  public IPs).
+
 ## Configuration
 
 | Variable | Description |
@@ -65,4 +81,4 @@ To pin a version, change `:latest` to `:1.1.0` (or `:1.1` to follow patch releas
 
 ## Ports
 
-- `8000` - API server (`http://localhost:8000`), docs at `/docs`
+- `8000` - API server (`http://localhost:8000`, only on this machine by default); `/docs` only with `ENABLE_DOCS=1`

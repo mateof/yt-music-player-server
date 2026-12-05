@@ -60,8 +60,8 @@ def parse_ip(host: str | None):
 def is_private(host: str | None) -> bool:
     ip = parse_ip(host)
     if ip is None:
-        # Sin IP: socket Unix o cliente de pruebas (locales). Cualquier otro texto no se da por local.
-        return host in (None, "", "testclient")
+        # Sin IP: socket Unix (local). Cualquier otro texto (p. ej. un X-Forwarded-For inventado) no.
+        return host in (None, "")
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     return ip.is_private or ip.is_loopback or ip.is_link_local
@@ -91,6 +91,18 @@ def access_denied_reason(host: str | None) -> str | None:
 
 
 # ---------- bloqueo por intentos fallidos ----------
+
+
+def guard_key(host: str | None) -> str:
+    """IP para el bloqueo: las IPv6 se agrupan por /64 (un cliente puede ir cambiando dentro de su red)."""
+    ip = parse_ip(host)
+    if ip is None:
+        return host or ""
+    if ip.version == 6 and ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    if ip.version == 6:
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
 
 
 class AuthGuard:
@@ -132,8 +144,8 @@ class AuthGuard:
             return False
 
     def success(self, key: str) -> None:
-        with self._lock:
-            self._fails.pop(key, None)
+        """Ya no borra los fallos: caducan solos (ventana). Se conserva por compatibilidad."""
+        return None
 
     def snapshot(self) -> list[dict]:
         now = time.monotonic()
@@ -149,10 +161,36 @@ class AuthGuard:
 auth_guard = AuthGuard(MAX_AUTH_FAILURES, FAILURE_WINDOW, LOCKOUT_SECONDS)
 
 
-def record_auth_failure(host: str, where: str) -> None:
-    if auth_guard.failure(host):
+# Fallos por cuenta (Subsonic: usuario), además de por IP: cambiar de IP no da intentos nuevos.
+# Más permisivo, y solo bloquea a quien no está en la red local (para que no te dejen fuera en casa).
+user_guard = AuthGuard(MAX_AUTH_FAILURES * 3, FAILURE_WINDOW, LOCKOUT_SECONDS)
+
+
+def record_auth_failure(host: str, where: str, account: str | None = None) -> None:
+    from services import audit
+
+    key = guard_key(host)
+    audit.log("auth.failed", ip=host, detail={"where": where, **({"account": account} if account else {})}, ok=False)
+    if auth_guard.failure(key):
         logger.warning("Seguridad: IP %s bloqueada %d min tras %d intentos fallidos (%s)",
-                       host, LOCKOUT_SECONDS // 60, MAX_AUTH_FAILURES, where)
+                       key, LOCKOUT_SECONDS // 60, MAX_AUTH_FAILURES, where)
+        audit.log("auth.locked", ip=host, detail={"where": where, "minutes": LOCKOUT_SECONDS // 60}, ok=False)
+    if account and user_guard.failure(f"{where}:{account.lower()}"):
+        logger.warning("Seguridad: cuenta %s (%s) bloqueada %d min fuera de la red local", account, where, LOCKOUT_SECONDS // 60)
+        audit.log("auth.account_locked", ip=host, detail={"where": where, "account": account}, ok=False)
+
+
+def account_blocked(host: str | None, where: str, account: str | None) -> bool:
+    """La cuenta está bloqueada por intentos fallidos (solo para accesos de fuera de la red local)."""
+    return bool(account) and not is_private(host) and user_guard.blocked_for(f"{where}:{account.lower()}") > 0
+
+
+MIN_SUBSONIC_PASSWORD = 16
+
+
+def weak_secret_outside_lan(host: str | None, secret: str, min_len: int = MIN_TOKEN_LENGTH) -> bool:
+    """Un secreto corto (API_TOKEN, SUBSONIC_PASSWORD) solo vale desde la red local."""
+    return len(secret) < min_len and not is_private(host)
 
 
 # ---------- cabeceras ----------
@@ -179,11 +217,13 @@ def security_headers(path: str, https: bool, content_type: str) -> dict[str, str
 
 # ---------- logs sin credenciales ----------
 
-_SECRET_QUERY = re.compile(r"([?&](?:api_key|apiKey|token|p|t|s|key)=)[^&\s\"]+", re.I)
+_SECRET_QUERY = re.compile(r"([?&](?:api_key|apiKey|token|ticket|invite|p|t|s|key)=)[^&\s\"]+", re.I)
+# La clave del feed va en la ruta: /feeds/<clave>/…
+_FEED_KEY = re.compile(r"(/feeds/)[^/\s?\"]+")
 
 
 def redact_url(text: str) -> str:
-    return _SECRET_QUERY.sub(r"\1[redactado]", text)
+    return _FEED_KEY.sub(r"\1[redactado]", _SECRET_QUERY.sub(r"\1[redactado]", text))
 
 
 class RedactAccessLog(logging.Filter):
@@ -262,8 +302,8 @@ def body_limit(path: str) -> int:
 
 
 def _guarded(path: str) -> bool:
-    """Rutas de la API (lo estático del frontend y /api/health quedan fuera)."""
-    return (path.startswith(("/api/", "/rest/")) or path == "/api") and path != "/api/health"
+    """Rutas de la API y los feeds (lo estático del frontend y /api/health quedan fuera)."""
+    return (path.startswith(("/api/", "/rest/", "/feeds/")) or path == "/api") and path != "/api/health"
 
 
 class SecurityMiddleware:
@@ -279,7 +319,7 @@ class SecurityMiddleware:
         host = (scope.get("client") or ("", 0))[0]
         if _guarded(path):
             reason = access_denied_reason(host)
-            wait = 0 if reason else auth_guard.blocked_for(host)
+            wait = 0 if reason else auth_guard.blocked_for(guard_key(host))
             if reason or wait:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 4403 if reason else 4429})

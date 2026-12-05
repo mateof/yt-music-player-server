@@ -159,7 +159,7 @@ class SchedulePatch(BaseModel):
     media: Optional[Literal["audio", "video"]] = None
 
 
-@router.get("/api/schedules")
+@router.get("/api/schedules", dependencies=admin_only)
 def list_schedules():
     return {"schedules": schedules.list_schedules()}
 
@@ -274,7 +274,11 @@ def put_recognize_settings(body: RecognizeSettingsBody):
 
 @router.get("/api/settings/server")
 def get_server_settings():
-    return sponsorblock.server_settings()
+    out = sponsorblock.server_settings()
+    if not users.current_user().is_admin:
+        # Quién comparte su Premium no es cosa de los demás usuarios
+        out = {**out, "stream_premium_user": None}
+    return out
 
 
 @router.get("/api/settings/premium", dependencies=admin_only)

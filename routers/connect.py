@@ -23,18 +23,33 @@ async def list_devices():
 
 @ws_router.websocket("/api/ws")
 async def connect_ws(ws: WebSocket):
-    # El navegador no manda cabeceras en WS: el token llega por ?api_key= (el contextvar de
-    # require_api_key no aplica aquí, se resuelve a mano).
+    # El navegador no manda cabeceras en WS. Desde la 1.4.23 el token llega en el primer mensaje
+    # ({"type": "auth", "token": …}) para que no quede en la URL (logs de proxies); ?api_key= sigue
+    # valiendo para apps antiguas. El contextvar de require_api_key no aplica aquí: se resuelve a mano.
+    import asyncio
+
     from services import hardening
 
     token = ws.query_params.get("api_key") or ws.headers.get("x-api-key") or ""
-    user = None if token.startswith("m1.") else await run_in_threadpool(users.resolve_token, token)
     await ws.accept()
+    if not token:
+        try:
+            first = json.loads(await asyncio.wait_for(ws.receive_text(), timeout=10))
+            if isinstance(first, dict) and first.get("type") == "auth" and isinstance(first.get("token"), str):
+                token = first["token"][:200]
+        except (asyncio.TimeoutError, ValueError, WebSocketDisconnect):
+            pass
+    user = None if not token or token.startswith("m1.") else await run_in_threadpool(users.resolve_token, token)
+    if user is not None and user.id == users.ADMIN_ID and hardening.weak_secret_outside_lan(ws.client.host if ws.client else None, token):
+        user = None
     if user is None:
         if token and ws.client:
             hardening.record_auth_failure(ws.client.host, "ws")
-        await ws.send_json({"type": "error", "detail": "API key inválida o ausente"})
-        await ws.close(code=4401)
+        try:
+            await ws.send_json({"type": "error", "detail": "API key inválida o ausente"})
+            await ws.close(code=4401)
+        except Exception:
+            pass
         return
 
     device: connect.Device | None = None

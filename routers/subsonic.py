@@ -154,7 +154,9 @@ def _error(params: dict, code: int, message: str) -> Response:
 # ---------- autenticación ----------
 
 
-def _authenticate(params: dict) -> User:
+def _authenticate(params: dict, host: str | None = None) -> User:
+    from services import hardening
+
     if auth_mode() == "open":
         return DEFAULT_USER
     api_key = params.get("apiKey")
@@ -168,6 +170,9 @@ def _authenticate(params: dict) -> User:
     username = params.get("u")
     if not username:
         raise SubsonicError(10, "Falta el parámetro u")
+    # Demasiados fallos con esta cuenta desde fuera de la red local: ni se comprueba
+    if hardening.account_blocked(host, "subsonic", username):
+        raise SubsonicError(40, "Usuario o contraseña incorrectos")
     found = get_user_by_name(username)
     if not found:
         raise SubsonicError(40, "Usuario o contraseña incorrectos")
@@ -190,6 +195,10 @@ def _authenticate(params: dict) -> User:
         raise SubsonicError(10, "Faltan credenciales")
     if not ok:
         raise SubsonicError(40, "Usuario o contraseña incorrectos")
+    # SUBSONIC_PASSWORD fija y corta: solo desde la red local
+    if user.id in ("admin", "default") and config.SUBSONIC_PASSWORD and hardening.weak_secret_outside_lan(
+            host, config.SUBSONIC_PASSWORD, hardening.MIN_SUBSONIC_PASSWORD):
+        raise SubsonicError(40, "Contraseña demasiado corta para usarla fuera de la red local")
     return user
 
 
@@ -1013,10 +1022,10 @@ async def subsonic(method: str, request: Request):
             pass
     method = method.removesuffix(".view")
     try:
-        user = _authenticate(params)
+        user = _authenticate(params, client_ip(request))
     except SubsonicError as e:
         if e.code in (40, 41, 44):
-            hardening.record_auth_failure(client_ip(request), "subsonic")
+            hardening.record_auth_failure(client_ip(request), "subsonic", params.get("u"))
         return _error(params, e.code, e.message)
     set_current_user(user)
     from fastapi.concurrency import run_in_threadpool

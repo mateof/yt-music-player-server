@@ -28,7 +28,16 @@ MEDIA_PATHS = (
     "/api/local/download/",
     "/api/local/download-zip/",
     "/api/local/cover/",
+    # 1.4.23: descargas por enlace (lista M3U y copias de seguridad; estas, solo para admins)
+    "/api/local/playlists/",
+    "/api/admin/backups/",
 )
+
+
+def is_media_path(path: str) -> bool:
+    if path.startswith("/api/local/playlists/"):
+        return path.endswith("/m3u")  # solo la lista M3U, no el resto de la API de la biblioteca
+    return path.startswith(MEDIA_PATHS)
 
 _secret: bytes | None = None
 
@@ -78,7 +87,7 @@ def verify(token: str, method: str, path: str):
     """Usuario del token si es válido para esta petición; si no, None."""
     from services.users import user_by_id
 
-    if method not in ("GET", "HEAD") or not path.startswith(MEDIA_PATHS):
+    if method not in ("GET", "HEAD") or not is_media_path(path):
         return None
     try:
         uid, exp_s, sig = token[len(PREFIX):].split(".")

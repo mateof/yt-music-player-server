@@ -38,6 +38,14 @@ def ytdlp_update_status():
     return status.ytdlp_update_status()
 
 
+@router.get("/audit")
+def audit_log(limit: int = 200, failures: bool = False):
+    """Registro de seguridad: accesos fallidos, bloqueos, registros y acciones de administración."""
+    from services import audit
+
+    return {"entries": audit.recent(limit, failures)}
+
+
 @router.post("/sessions/revoke")
 def revoke_sessions():
     """Cierra todas las sesiones de passkey (de todos los usuarios)."""
