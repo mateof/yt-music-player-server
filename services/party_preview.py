@@ -1,13 +1,16 @@
 """Muestras cortas y sugerencias para los invitados de una fiesta.
 
-Muestra de una canción (para comprobar que es la que se quiere añadir sin bajarla entera):
+Muestra de una canción (para comprobar que es la que se quiere añadir sin bajarla entera), de
+las fuentes que elija el usuario, en este orden:
 1. Deezer (API pública, sin clave): si tiene la misma canción (título, artista y duración ±3 s),
    su muestra de 30 s. Es instantánea y no carga el servidor.
-2. Si no: el servidor recorta 20 s (desde el 30 % de la canción) del audio de YouTube con ffmpeg,
-   que solo lee de YouTube el trozo que necesita (no rellena la caché de canciones), en AAC 64 kbps.
+2. Apple iTunes (Search API, pública y sin clave): igual, muestra de 30 s en AAC.
+3. YouTube: el servidor recorta 20 s (desde el 30 % de la canción) del audio con ffmpeg, que solo
+   lee de YouTube el trozo que necesita (no rellena la caché de canciones), en AAC 64 kbps.
+Si ninguna de las elegidas la tiene: PreviewNotFound.
 
 Las muestras se guardan en disco (`_previews`, como mucho MAX_FILES) para que repetirlas, o que la
-escuche otro invitado, sea inmediato. El audio de Deezer pasa por el servidor: el invitado no
+escuche otro invitado, sea inmediato. El audio de Deezer/iTunes pasa por el servidor: el invitado no
 habla con terceros y no hace falta tocar la CSP.
 """
 
@@ -33,6 +36,9 @@ CLIP_SECONDS = 20
 CLIP_START = 0.30  # fracción de la canción donde empieza el recorte (suele caer en el estribillo)
 _DEEZER_SEARCH = "https://api.deezer.com/search"
 _DEEZER_HOSTS = re.compile(r"^https://cdn[\w-]*-preview[\w-]*\.dzcdn\.net/")
+_ITUNES_SEARCH = "https://itunes.apple.com/search"
+_ITUNES_HOSTS = re.compile(r"^https://audio(-ssl)?\.itunes\.apple\.com/")
+SOURCES = ("deezer", "itunes", "youtube")
 _MAX_PREVIEW_BYTES = 2 * 1024 * 1024
 
 _http = httpx.Client(timeout=8, follow_redirects=False)
@@ -54,16 +60,40 @@ def _first_artist(artist: str | None) -> str:
     return re.split(r",|&| y | and | x | feat\.? | ft\.? ", artist or "", maxsplit=1)[0].strip()
 
 
-def _matches(track: dict, title: str, artist: str, duration: float | None) -> bool:
-    if _norm(track.get("title_short") or track.get("title")) != _norm(title) and _norm(track.get("title")) != _norm(title):
+class PreviewNotFound(LookupError):
+    """Ninguna de las fuentes elegidas tiene muestra de esta canción."""
+
+
+def parse_sources(raw: str | None) -> tuple[str, ...]:
+    """`deezer,itunes,youtube` (en cualquier orden) → las válidas, en el orden fijo. Vacío = todas."""
+    wanted = {x.strip().lower() for x in (raw or "").split(",")}
+    return tuple(x for x in SOURCES if x in wanted) or SOURCES
+
+
+def _same_song(titles: tuple[str | None, ...], their_artist: str | None, their_duration,
+               title: str, artist: str, duration: float | None) -> bool:
+    if _norm(title) not in {_norm(t) for t in titles if t}:
         return False
-    theirs = _norm((track.get("artist") or {}).get("name"))
+    theirs = _norm(their_artist)
     mine = _norm(_first_artist(artist))
     if not theirs or not mine or (mine not in theirs and theirs not in mine):
         return False
-    if duration and track.get("duration") and abs(float(track["duration"]) - float(duration)) > 3:
-        return False
-    return bool(track.get("preview"))
+    return not (duration and their_duration and abs(float(their_duration) - float(duration)) > 3)
+
+
+def _matches(track: dict, title: str, artist: str, duration: float | None) -> bool:
+    """¿Es este resultado de Deezer la misma canción (y tiene muestra)?"""
+    return bool(track.get("preview")) and _same_song(
+        (track.get("title_short"), track.get("title")), (track.get("artist") or {}).get("name"),
+        track.get("duration"), title, artist, duration)
+
+
+def _itunes_matches(track: dict, title: str, artist: str, duration: float | None) -> bool:
+    """¿Es este resultado de iTunes la misma canción (y tiene muestra)?"""
+    ms = track.get("trackTimeMillis")
+    return bool(track.get("previewUrl")) and _same_song(
+        (track.get("trackName"), track.get("trackCensoredName")), track.get("artistName"),
+        ms / 1000 if ms else None, title, artist, duration)
 
 
 def deezer_preview_url(title: str, artist: str, duration: float | None) -> str | None:
@@ -82,6 +112,23 @@ def deezer_preview_url(title: str, artist: str, duration: float | None) -> str |
             if _matches(track, title, artist, duration):
                 url = track["preview"]
                 return url if _DEEZER_HOSTS.match(url) else None
+    return None
+
+
+def itunes_preview_url(title: str, artist: str, duration: float | None) -> str | None:
+    """URL de la muestra de Apple iTunes de esa misma canción, o None."""
+    if not title or not artist:
+        return None
+    try:
+        data = _http.get(_ITUNES_SEARCH, params={"term": f"{_first_artist(artist)} {title}", "media": "music",
+                                                  "entity": "song", "limit": 25}).json()
+    except Exception as e:
+        logger.info("iTunes no responde: %s", e)
+        return None
+    for track in data.get("results") or []:
+        if _itunes_matches(track, title, artist, duration):
+            url = track["previewUrl"]
+            return url if _ITUNES_HOSTS.match(url) else None
     return None
 
 
@@ -107,7 +154,7 @@ def _store(path: Path, write) -> Path | None:
         tmp.unlink(missing_ok=True)
 
 
-def _download_deezer(url: str, dest: Path) -> None:
+def _download(url: str, dest: Path) -> None:
     with _http.stream("GET", url) as r:
         r.raise_for_status()
         size = 0
@@ -140,34 +187,51 @@ def _cut_clip(video_id: str, dest: Path) -> None:
     raise RuntimeError("no se pudo recortar la muestra")
 
 
-def get_preview(video_id: str, title: str = "", artist: str = "", duration: float | None = None) -> Path:
-    """Fichero con la muestra (mp3 de Deezer o m4a propio). Lanza RuntimeError si no se puede."""
+def _external(name: str):
+    """(buscar URL, extensión) de una fuente externa."""
+    return {"deezer": (deezer_preview_url, "mp3"), "itunes": (itunes_preview_url, "m4a")}[name]
+
+
+def get_preview(video_id: str, title: str = "", artist: str = "", duration: float | None = None,
+                sources: tuple[str, ...] = SOURCES) -> Path:
+    """Fichero con la muestra de la primera fuente elegida que la tenga.
+
+    PreviewNotFound si ninguna la tiene; RuntimeError si YouTube estaba elegida y falló el recorte.
+    """
     PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
-    own = PREVIEW_DIR / f"{video_id}.m4a"
-    # Lo de Deezer depende del título/artista que manda el invitado: va en el nombre para que uno
-    # no pueda cambiar la muestra que oyen los demás
+    # Lo de Deezer/iTunes depende del título/artista que manda el cliente: va en el nombre para que
+    # un invitado no pueda cambiar la muestra que oyen los demás
     meta = hashlib.sha1(f"{_norm(title)}|{_norm(artist)}|{round(duration or 0)}".encode()).hexdigest()[:12]
-    deezer = PREVIEW_DIR / f"{video_id}-{meta}.mp3"
-    miss = PREVIEW_DIR / f"{video_id}-{meta}.nodeezer"
     with _lock(video_id):
-        for p in (deezer, own):
-            if p.exists():
-                p.touch()
-                return p
-        if not miss.exists():
-            url = deezer_preview_url(title, artist, duration)
+        for source in sources:
+            if source == "youtube":
+                own = PREVIEW_DIR / f"{video_id}.m4a"
+                if own.exists():
+                    own.touch()
+                    return own
+                path = _store(own, lambda tmp: _cut_clip(video_id, tmp))
+                if path is None:
+                    raise RuntimeError("no se pudo preparar la muestra")
+                return path
+            find, ext = _external(source)
+            # «-{meta}.mp3» sin prefijo: nombre de las muestras de Deezer de la versión anterior
+            dest = PREVIEW_DIR / (f"{video_id}-{meta}.{ext}" if source == "deezer" else f"{video_id}-{meta}.{source}.{ext}")
+            miss = PREVIEW_DIR / f"{video_id}-{meta}.no{source}"
+            if dest.exists():
+                dest.touch()
+                return dest
+            if miss.exists():
+                continue
+            url = find(title, artist, duration)
             if url:
                 try:
-                    path = _store(deezer, lambda tmp: _download_deezer(url, tmp))
+                    path = _store(dest, lambda tmp, url=url: _download(url, tmp))
                     if path:
                         return path
                 except Exception as e:
-                    logger.info("Muestra de Deezer %s: %s", video_id, e)
-            miss.touch()  # no volver a preguntar a Deezer por esta canción
-        path = _store(own, lambda tmp: _cut_clip(video_id, tmp))
-        if path is None:
-            raise RuntimeError("no se pudo preparar la muestra")
-        return path
+                    logger.info("Muestra de %s %s: %s", source, video_id, e)
+            miss.touch()  # no volver a preguntar por esta canción
+        raise PreviewNotFound(video_id)
 
 
 # ---------- sugerencias ----------
