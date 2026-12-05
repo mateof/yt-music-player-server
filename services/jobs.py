@@ -59,6 +59,8 @@ class Job:
     source: dict = field(default_factory=lambda: {"type": "manual"})
     # «audio» o «video» (1.4.9)
     media: str = "audio"
+    # 1.4.22: id del usuario (se descarga con su cuenta/Premium y cuenta para sus límites)
+    user_id: str | None = None
 
 
 def _now() -> str:
@@ -189,6 +191,22 @@ def _run(job: Job, tracks: list[Track]) -> None:
         job.finished_at = _now()
         _persist(job)
         return
+    from services.users import reset_current_user, set_current_user, user_by_id
+
+    # Con la cuenta (y el Premium propio) de quien la pidió, y contando para sus límites
+    owner = user_by_id(job.user_id) if job.user_id else None
+    ctx = set_current_user(owner) if owner else None
+    try:
+        _run_as_owner(job, tracks, cancel)
+    finally:
+        if ctx is not None:
+            reset_current_user(ctx)
+
+
+def _run_as_owner(job: Job, tracks: list[Track], cancel: threading.Event) -> None:
+    from services import limits
+    from services.users import with_current_user
+
     folder = Path(job.folder)
     job.status = "running"
     _persist(job)
@@ -211,6 +229,14 @@ def _run(job: Job, tracks: list[Track]) -> None:
                     job.skipped += 1
                     job.done += 1
                     return
+                # Límites del usuario (por día / mes): lo que falte se marca como fallido
+                limit_msg = limits.blocked(job.user_id, len(running))
+                if limit_msg:
+                    job.failed += 1
+                    job.done += 1
+                    job.errors.append({"track": track.title, "videoId": track.videoId, "error": limit_msg})
+                    _persist(job)
+                    return
                 running.append(track.title)
                 job.current = " · ".join(running)
             ok = False
@@ -229,6 +255,10 @@ def _run(job: Job, tracks: list[Track]) -> None:
                         shutil.move(path, dest)
                         manifest[track.videoId] = dest.name
                         _save_manifest(folder, manifest)
+                    try:
+                        limits.record(job.user_id, dest.stat().st_size)
+                    except Exception as e:
+                        logger.warning("No se pudo apuntar lo descargado por %s: %s", job.user, e)
                 finally:
                     cleanup_temp(path)
                 _store_loudness(track.videoId)
@@ -251,7 +281,7 @@ def _run(job: Job, tracks: list[Track]) -> None:
 
         workers = min(_parallel_downloads(), max(1, len(tracks)))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"job-{job.id[:6]}") as pool:
-            for future in [pool.submit(one, t) for t in tracks]:
+            for future in [pool.submit(with_current_user(one), t) for t in tracks]:
                 future.result()
         if cancel.is_set():
             job.status = "cancelled"
@@ -309,12 +339,14 @@ def submit(
     source: dict | None = None,
     user: str | None = None,
     media: str = "audio",
+    user_id: str | None = None,
 ) -> Job:
     _load_from_db()
     if user is None:
         from services.users import current_user
 
-        user = current_user().name
+        me = current_user()
+        user, user_id = me.name, me.id
     seen: set[str] = set()
     unique = [t for t in tracks if t.videoId and not (t.videoId in seen or seen.add(t.videoId))]
     folder = DATA_DIR / sanitize_folder_name(playlist_name)
@@ -325,6 +357,7 @@ def submit(
         folder=str(folder),
         total=len(unique),
         user=user,
+        user_id=user_id,
         source=source or {"type": "manual"},
         media=media if media in ("audio", "video") else "audio",
     )
@@ -348,6 +381,12 @@ def get(job_id: str) -> dict | None:
     _load_from_db()
     job = _jobs.get(job_id)
     return _public(job) if job else None
+
+
+def active_count(user_id: str) -> int:
+    """Descargas en cola o en curso de un usuario."""
+    _load_from_db()
+    return sum(1 for j in _jobs.values() if j.user_id == user_id and j.status in ("queued", "running"))
 
 
 def list_jobs() -> list[dict]:

@@ -23,6 +23,59 @@ def me():
     return {**user.to_dict(), "auth_mode": auth_mode(), "has_ytmusic": is_authenticated(user)}
 
 
+# ---------- Premium propio y límites (1.4.22) ----------
+
+
+@router.get("/premium")
+def my_premium(refresh: bool = False):
+    """Si el admin permite usar el Premium propio, si mi cuenta lo tiene y si lo uso."""
+    from services import premium
+    from services.sponsorblock import server_settings
+
+    user = current_user()
+    s = server_settings()
+    allowed = bool(s.get("premium_own"))
+    status = premium.check(user, force=refresh) if allowed and (refresh or premium.wants_own(user)) else (premium.cached_status(user) or {})
+    return {
+        "allowed": allowed,
+        "use": allowed and premium.wants_own(user),
+        "available": bool(status.get("available")),
+        "checkedAt": status.get("checkedAt"),
+        "error": status.get("error"),
+        # El administrador comparte el suyo con todos (lo que se usa si no hay propio)
+        "shared": bool(s.get("stream_premium") and s.get("stream_premium_user")),
+        "active": premium.active_user() == user.id,
+    }
+
+
+class PremiumUseBody(BaseModel):
+    use: bool
+
+
+@router.put("/premium")
+def set_my_premium(body: PremiumUseBody):
+    from services import premium
+    from services.sponsorblock import server_settings
+
+    user = current_user()
+    if body.use:
+        if not server_settings().get("premium_own"):
+            raise HTTPException(status_code=403, detail="El administrador no permite usar el Premium propio")
+        if not premium.check(user, force=True).get("available"):
+            raise HTTPException(status_code=400, detail="Tu cuenta de YouTube Music conectada no tiene Premium")
+    premium.set_wants_own(user, body.use)
+    return my_premium()
+
+
+@router.get("/limits")
+def my_limits():
+    """Mis límites de descargas al servidor (null = sin límites) y lo que llevo gastado."""
+    from services import limits
+
+    user = current_user()
+    return {"limits": limits.effective(user), "usage": limits.usage(user.id)}
+
+
 # ---------- posiciones ----------
 
 

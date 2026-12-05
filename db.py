@@ -203,12 +203,37 @@ SCHEMA = [
         expires_at REAL NOT NULL
     )
     """,
+    # 1.4.22: invitaciones de registro (ver services/invites.py)
+    """
+    CREATE TABLE IF NOT EXISTS invites (
+        id TEXT PRIMARY KEY,
+        code_hash TEXT NOT NULL UNIQUE,
+        note TEXT,
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        max_uses INTEGER NOT NULL DEFAULT 1,  -- 0 = sin límite
+        uses INTEGER NOT NULL DEFAULT 0,
+        revoked INTEGER NOT NULL DEFAULT 0
+    )
+    """,
+    # 1.4.22: lo descargado al servidor por usuario, por día (d:AAAA-MM-DD) y mes (m:AAAA-MM)
+    """
+    CREATE TABLE IF NOT EXISTS usage (
+        user_id TEXT NOT NULL,
+        period TEXT NOT NULL,
+        tracks INTEGER NOT NULL DEFAULT 0,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, period)
+    )
+    """,
 ]
 
 
 # Columnas añadidas después de crear la tabla (se añaden si faltan al abrir la base de datos)
 COLUMNS = [
     ("schedules", "media", "TEXT NOT NULL DEFAULT 'audio'"),  # 1.4.9: «audio» o «video»
+    ("users", "invite_id", "TEXT"),  # 1.4.22: invitación con la que se registró
 ]
 
 

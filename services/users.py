@@ -6,6 +6,7 @@ Modos:
 """
 
 import contextvars
+import functools
 import hashlib
 import hmac
 import secrets
@@ -67,6 +68,27 @@ def set_current_user(user: User) -> contextvars.Token:
 
 def reset_current_user(token: contextvars.Token) -> None:
     _current.reset(token)
+
+
+def with_current_user(fn):
+    """`fn` para ejecutar en otro hilo como el usuario de ahora.
+
+    Los hilos (Thread, ThreadPoolExecutor) no heredan el usuario de la petición: sin esto, lo que
+    hagan con YouTube iría con la cuenta del administrador (el usuario por defecto).
+    """
+    user = _current.get()
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        if user is None:
+            return fn(*args, **kwargs)
+        token = _current.set(user)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _current.reset(token)
+
+    return run
 
 
 def _row_to_user(row) -> User:
@@ -164,7 +186,8 @@ def token_matches(name: str, candidate: str) -> bool:
 def list_users() -> list[dict]:
     users = [
         {"id": r["id"], "name": r["name"], "is_admin": bool(r["is_admin"]),
-         "created_at": r["created_at"], "last_seen": r["last_seen"], "builtin": False}
+         "created_at": r["created_at"], "last_seen": r["last_seen"], "builtin": False,
+         "invite_id": r["invite_id"] if "invite_id" in r.keys() else None}
         for r in db.query("SELECT * FROM users ORDER BY created_at")
     ]
     if config.API_TOKEN:
@@ -213,7 +236,7 @@ def delete_user(user_id: str) -> None:
         raise KeyError(user_id)
     with db.transaction() as conn:
         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
-        for table in ("positions", "history", "user_state", "auth_status", "passkeys", "sessions"):
+        for table in ("positions", "history", "user_state", "auth_status", "passkeys", "sessions", "usage"):
             conn.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM settings WHERE scope=?", (user_id,))
     import shutil

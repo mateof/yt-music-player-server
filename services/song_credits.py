@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import db
+from services.users import with_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -124,12 +125,12 @@ def years(video_ids: list[str], wait: int = 50) -> dict[str, str]:
     now_ids, later = missing[:wait], missing[wait:]
     if now_ids:
         with ThreadPoolExecutor(max_workers=_SYNC_WORKERS) as pool:
-            list(pool.map(fetch, now_ids))
+            list(pool.map(with_current_user(fetch), now_ids))
     with _lock:
         queue = [v for v in later if v not in _pending]
         _pending.update(queue)
     for v in queue:
-        _bg.submit(_fetch_bg, v)
+        _bg.submit(with_current_user(_fetch_bg), v)
     out = {}
     for v in ids:
         data = cached(v)
