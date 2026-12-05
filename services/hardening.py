@@ -212,6 +212,10 @@ def security_headers(path: str, https: bool, content_type: str) -> dict[str, str
     # La API no devuelve HTML: nada que ejecutar ni enmarcar. El frontend estático usa su propia CSP.
     if path.startswith(("/api/", "/rest/")) or "json" in content_type or "xml" in content_type:
         headers["Content-Security-Policy"] = API_CSP
+    # Lo de la API es de cada usuario: que ningún proxy o CDN (p. ej. Cloudflare, que guarda los .mp3
+    # por defecto) lo guarde para otros. Solo si la respuesta no dice ya su propia política.
+    if path.startswith(("/api/", "/rest/", "/feeds/")):
+        headers["Cache-Control"] = "private"
     return headers
 
 

@@ -15,7 +15,8 @@ if [ "$(id -u)" = "0" ]; then
         fi
     done
     # Credenciales (cookies de YouTube, base de datos, copias): solo para el usuario de la app
-    chmod 700 "$USERDATA_DIR"
+    # (sin abortar: en carpetas con ACL, como las de Synology, chmod puede no estar permitido)
+    chmod 700 "$USERDATA_DIR" 2>/dev/null || echo "Aviso: no se pudo poner 700 a $USERDATA_DIR (¿ACL?)" >&2
     exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$@"
 fi
 
