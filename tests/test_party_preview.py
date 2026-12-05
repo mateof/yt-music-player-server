@@ -25,6 +25,59 @@ def test_deezer_match_rules(app_env, monkeypatch):
     assert not ok("https://cdnt-preview.dzcdn.net.evil.com/x")
 
 
+def test_itunes_match_rules(app_env):
+    app_env("admin-token")
+    from services import party_preview as pp
+
+    def it(name, artist, ms, url="https://audio-ssl.itunes.apple.com/x.m4a"):
+        return {"trackName": name, "artistName": artist, "trackTimeMillis": ms, "previewUrl": url}
+
+    m = pp._itunes_matches
+    assert m(it("DESPECHÁ", "ROSALÍA", 157000), "Despechá", "ROSALÍA", 158)
+    assert not m(it("Despechá (Tabata)", "Tabata Songs", 242000), "Despechá", "ROSALÍA", 158)
+    assert not m(it("DESPECHÁ", "ROSALÍA", 157000, url=""), "Despechá", "ROSALÍA", 158)
+    ok = pp._ITUNES_HOSTS.match
+    assert ok("https://audio-ssl.itunes.apple.com/itunes-assets/x.m4a") and not ok("https://audio-ssl.itunes.apple.com.evil/x")
+    assert pp.parse_sources("youtube,deezer") == ("deezer", "youtube")
+    assert pp.parse_sources("") == pp.parse_sources("nada") == pp.SOURCES
+
+
+def test_preview_sources_chosen_by_user(app_env, monkeypatch):
+    monkeypatch.setenv("DISABLE_SCHEDULER", "1")
+    c, _ = app_env("admin-token")
+    from services import party_preview as pp
+
+    asked, cuts = [], []
+    monkeypatch.setattr(pp, "deezer_preview_url", lambda t, *a: asked.append(("deezer", t)) or None)
+    monkeypatch.setattr(pp, "itunes_preview_url", lambda t, *a: asked.append(("itunes", t)) or (
+        "https://audio-ssl.itunes.apple.com/x.m4a" if t == "Solo Apple" else None))
+    monkeypatch.setattr(pp, "_download", lambda url, dest: dest.write_bytes(b"apple"))
+    monkeypatch.setattr(pp, "_cut_clip", lambda vid, dest: cuts.append(vid) or dest.write_bytes(b"ownclip"))
+
+    # Solo Deezer y no la tiene: 404, sin recortar de YouTube ni preguntar a iTunes
+    r = c.get("/api/preview/ccccccccccc", params={"title": "Rara", "artist": "Nadie", "sources": "deezer"}, headers=ADMIN)
+    assert r.status_code == 404 and cuts == [] and asked == [("deezer", "Rara")]
+    # Lo que ya se sabe que no está no se vuelve a preguntar
+    c.get("/api/preview/ccccccccccc", params={"title": "Rara", "artist": "Nadie", "sources": "deezer"}, headers=ADMIN)
+    assert asked == [("deezer", "Rara")]
+
+    # Deezer falla → iTunes
+    r = c.get("/api/preview/ddddddddddd", params={"title": "Solo Apple", "artist": "X", "sources": "deezer,itunes"}, headers=ADMIN)
+    assert r.status_code == 200 and r.content == b"apple" and r.headers["content-type"] == "audio/mp4"
+
+    # Solo YouTube: ni Deezer ni iTunes
+    asked.clear()
+    r = c.get("/api/preview/ccccccccccc", params={"title": "Rara", "artist": "Nadie", "sources": "youtube"}, headers=ADMIN)
+    assert r.content == b"ownclip" and asked == [] and cuts == ["ccccccccccc"]
+    # Y el recorte guardado no se usa si YouTube no está elegida
+    assert c.get("/api/preview/ccccccccccc", params={"title": "Rara", "artist": "Nadie", "sources": "deezer"},
+                 headers=ADMIN).status_code == 404
+
+    code = _party(c)
+    r = c.get(f"/api/party/{code}/preview/eeeeeeeeeee", params={"title": "Rara", "artist": "Nadie", "sources": "deezer,itunes"})
+    assert r.status_code == 404
+
+
 def _party(c, allow=True):
     code = c.post("/api/party", json={"name": "Fiesta", "allow_guests_search": allow}, headers=ADMIN).json()["code"]
     return code
@@ -42,7 +95,8 @@ def test_preview_deezer_then_own_clip_and_cache(app_env, monkeypatch):
         return "https://cdnt-preview.dzcdn.net/api/1/x.mp3" if title == "Tusa" else None
 
     monkeypatch.setattr(pp, "deezer_preview_url", fake_deezer)
-    monkeypatch.setattr(pp, "_download_deezer", lambda url, dest: dest.write_bytes(b"ID3deezer"))
+    monkeypatch.setattr(pp, "itunes_preview_url", lambda *a: None)
+    monkeypatch.setattr(pp, "_download", lambda url, dest: dest.write_bytes(b"ID3deezer"))
 
     def fake_cut(video_id, dest):
         cuts.append(video_id)

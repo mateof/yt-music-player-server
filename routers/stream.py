@@ -163,13 +163,17 @@ async def preview_audio(
     title: str = Query("", max_length=300),
     artist: str = Query("", max_length=300),
     duration: float | None = Query(None, ge=0, le=36000),
+    sources: str = Query("", max_length=40, description="deezer,itunes,youtube (vacío: todas)"),
 ):
-    """Muestra corta de la canción (Deezer si la tiene; si no, 20 s recortados). Ver services/party_preview."""
+    """Muestra corta de la canción, de la primera fuente elegida que la tenga. Ver services/party_preview."""
     validate_video_id(video_id)
     from services import party_preview
 
     try:
-        path = await run_in_threadpool(party_preview.get_preview, video_id, title, artist, duration)
+        path = await run_in_threadpool(party_preview.get_preview, video_id, title, artist, duration,
+                                       party_preview.parse_sources(sources))
+    except party_preview.PreviewNotFound:
+        raise HTTPException(status_code=404, detail="No hay muestra de esta canción")
     except RuntimeError:
         raise HTTPException(status_code=502, detail="No se pudo preparar la muestra")
     return FileResponse(path, media_type=content_type_for(path.suffix), headers={"Cache-Control": "private, max-age=86400"})

@@ -139,6 +139,7 @@ def party_preview_audio(
     title: str = Query("", max_length=300),
     artist: str = Query("", max_length=300),
     duration: Optional[float] = Query(None, ge=0, le=36000),
+    sources: str = Query("", max_length=40, description="deezer,itunes,youtube (vacío: todas)"),
 ):
     """Muestra corta (20–30 s) para que el invitado compruebe la canción antes de añadirla."""
     validate_video_id(video_id)
@@ -148,7 +149,10 @@ def party_preview_audio(
     from services import party_preview
 
     try:
-        path = _as_owner(code, lambda: party_preview.get_preview(video_id, title, artist, duration))
+        path = _as_owner(code, lambda: party_preview.get_preview(
+            video_id, title, artist, duration, party_preview.parse_sources(sources)))
+    except party_preview.PreviewNotFound:
+        raise HTTPException(status_code=404, detail="No hay muestra de esta canción")
     except RuntimeError:
         raise HTTPException(status_code=502, detail="No se pudo preparar la muestra")
     return FileResponse(path, media_type=content_type_for(path.suffix), headers={"Cache-Control": "private, max-age=86400"})
