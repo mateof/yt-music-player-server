@@ -151,3 +151,13 @@ def test_api_responses_private_for_proxies(app_env, tmp_path):
     assert r.status_code == 200 and r.headers["cache-control"] == "private"
     # Las que ya dicen la suya la conservan
     assert c.get("/api/health").headers.get("cache-control") in (None, "private")
+
+
+def test_websocket_open_mode_without_token(app_env):
+    """Modo abierto (sin clave de admin): la app no tiene token y su primer mensaje es «hello»."""
+    c, _ = app_env("")
+    with c.websocket_connect("/api/ws") as ws:
+        ws.send_json({"type": "hello", "device": {"id": "d1", "name": "Móvil", "kind": "phone"}})
+        ws.send_json({"type": "ping"})
+        msgs = [ws.receive_json() for _ in range(2)]
+        assert {"type": "pong"} in msgs and not any(m.get("type") == "error" for m in msgs)

@@ -32,14 +32,21 @@ async def connect_ws(ws: WebSocket):
 
     token = ws.query_params.get("api_key") or ws.headers.get("x-api-key") or ""
     await ws.accept()
+    # Sin token en la URL: el primer mensaje puede traerlo. Si es otra cosa (p. ej. «hello» de una app
+    # sin token, en modo abierto), se procesa después como un mensaje normal.
+    pending: str | None = None
     if not token:
         try:
-            first = json.loads(await asyncio.wait_for(ws.receive_text(), timeout=10))
+            raw0 = await asyncio.wait_for(ws.receive_text(), timeout=10)
+            first = json.loads(raw0)
             if isinstance(first, dict) and first.get("type") == "auth" and isinstance(first.get("token"), str):
                 token = first["token"][:200]
+            else:
+                pending = raw0
         except (asyncio.TimeoutError, ValueError, WebSocketDisconnect):
             pass
-    user = None if not token or token.startswith("m1.") else await run_in_threadpool(users.resolve_token, token)
+    # Sin token, resolve_token da el usuario por defecto en modo abierto (sin clave de admin)
+    user = None if token.startswith("m1.") else await run_in_threadpool(users.resolve_token, token)
     if user is not None and user.id == users.ADMIN_ID and hardening.weak_secret_outside_lan(ws.client.host if ws.client else None, token):
         user = None
     if user is None:
@@ -55,7 +62,7 @@ async def connect_ws(ws: WebSocket):
     device: connect.Device | None = None
     try:
         while True:
-            raw = await ws.receive_text()
+            raw, pending = (pending, None) if pending is not None else (await ws.receive_text(), None)
             if len(raw) > MAX_MESSAGE_BYTES:
                 await ws.send_json({"type": "error", "detail": "Mensaje demasiado grande"})
                 continue
