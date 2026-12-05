@@ -33,6 +33,20 @@ then run `docker compose -f docker-compose.caddy.yml up -d`.
   the container sees it** (check *Server status → Security → Security log*: failed logins must show the real
   public IPs).
 
+### With a Cloudflare Tunnel
+
+No ports opened on the router. Put the app on the same Docker network as `cloudflared` (no published port
+needed for Internet; keep one only for the LAN), add a *Public Hostname* in the tunnel pointing to
+`http://yt-music-api:8000`, and:
+
+- Set `FORWARDED_ALLOW_IPS` to the subnet of that Docker network (or `cloudflared`'s IP) so the real client
+  IP is used; check it in *Server status → Security → Security log* from a phone on mobile data.
+- Add a Cloudflare *Cache Rule* that bypasses the cache for the hostname (Cloudflare caches `.mp3` by
+  default; the server also sends `Cache-Control: private` since 1.4.24) and turn on *Always Use HTTPS*.
+- Uploads are capped at 100 MB on the free plan: restore backups from the LAN.
+- Don't put Cloudflare Access in front of the whole hostname: it breaks the Android app, Subsonic
+  clients and party guests.
+
 ## Configuration
 
 | Variable | Description |

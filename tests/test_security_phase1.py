@@ -140,3 +140,14 @@ def test_spotify_import_host_allowed(app_env):
     assert "open.spotify.com" in importer._FETCH_HOSTS
     with pytest.raises(importer.ImportFailed):
         importer._fetch("https://evil.example.com/x")
+
+
+def test_api_responses_private_for_proxies(app_env, tmp_path):
+    c, data_dir = app_env(ADMIN_TOKEN)
+    folder = data_dir / "Mia"
+    folder.mkdir(parents=True)
+    (folder / "cancion.mp3").write_bytes(b"ID3" + b"x" * 100)
+    r = c.get("/api/local/stream/Mia/cancion.mp3", headers=ADMIN)
+    assert r.status_code == 200 and r.headers["cache-control"] == "private"
+    # Las que ya dicen la suya la conservan
+    assert c.get("/api/health").headers.get("cache-control") in (None, "private")
