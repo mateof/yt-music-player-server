@@ -4,6 +4,7 @@ import logging
 import re
 import threading
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
@@ -407,9 +408,46 @@ def _lyrics_with(yt: YTMusic, video_id: str) -> dict | None:
 # ============ Biblioteca (requiere autenticación) ============
 
 
-def get_library_playlists(limit: int = 500) -> list[dict]:
-    playlists = _get_ytmusic(require_auth=True).get_library_playlists(limit=limit)
-    return [_format_playlist(p) for p in playlists]
+# Playlists de la biblioteca de cada cuenta: se piden mucho (diálogo «Añadir a playlist», Biblioteca,
+# alarmas) y YouTube las da paginadas (varias peticiones si hay muchas). Se guardan un rato por
+# instancia autenticada (volver a iniciar sesión crea otra) y se invalidan con los cambios que pasan
+# por aquí. Lo cambiado desde YouTube Music directamente se ve al caducar o pidiendo `fresh`.
+_PLAYLISTS_TTL = 30 * 60
+_playlists_cache: "weakref.WeakKeyDictionary[YTMusic, tuple[float, int, list[dict]]]" = weakref.WeakKeyDictionary()
+_playlists_lock = threading.Lock()
+
+
+def get_library_playlists(limit: int = 500, fresh: bool = False) -> list[dict]:
+    client = _get_ytmusic(require_auth=True)
+    with _playlists_lock:
+        hit = _playlists_cache.get(client)
+    # Lo guardado vale si se pidió al menos lo mismo (o vino todo: menos de lo pedido)
+    if hit and not fresh and time.monotonic() - hit[0] < _PLAYLISTS_TTL and (hit[1] >= limit or len(hit[2]) < hit[1]):
+        return [dict(p) for p in hit[2][:limit]]
+    playlists = [_format_playlist(p) for p in client.get_library_playlists(limit=limit)]
+    with _playlists_lock:
+        _playlists_cache[client] = (time.monotonic(), limit, playlists)
+    return [dict(p) for p in playlists]
+
+
+def invalidate_library_playlists() -> None:
+    """La lista de playlists ha cambiado (creada, borrada, renombrada…): se vuelve a pedir."""
+    client = get_authenticated_ytmusic()
+    if client is not None:
+        with _playlists_lock:
+            _playlists_cache.pop(client, None)
+
+
+def _bump_track_count(playlist_id: str, delta: int) -> None:
+    """Añadir o quitar una canción solo cambia su número: se ajusta sin volver a pedir la lista."""
+    client = get_authenticated_ytmusic()
+    if client is None:
+        return
+    with _playlists_lock:
+        hit = _playlists_cache.get(client)
+        for p in hit[2] if hit else []:
+            if p.get("playlistId") == playlist_id and isinstance(p.get("trackCount"), int):
+                p["trackCount"] = max(0, p["trackCount"] + delta)
 
 
 def _find_renderers(node, name: str):
@@ -424,20 +462,32 @@ def _find_renderers(node, name: str):
             yield from _find_renderers(v, name)
 
 
-def get_playlists_containing(video_id: str) -> list[str]:
-    """Playlists propias que ya contienen la canción.
+def _text(node) -> str:
+    if not isinstance(node, dict):
+        return ""
+    return node.get("simpleText") or "".join(r.get("text", "") for r in node.get("runs") or [] if isinstance(r, dict))
+
+
+def get_add_to_playlist_options(video_id: str) -> list[dict]:
+    """Playlists en las que se puede guardar la canción y si ya la tienen.
 
     Es lo que consulta YouTube Music al abrir «Guardar en playlist» (`playlist/get_add_to_playlist`):
-    una sola petición y marca cada playlist con `containsSelectedVideos` = ALL / NONE.
-    ytmusicapi no lo expone, así que se llama a su `_send_request`.
+    una sola petición con cada playlist editable (id, título, privacidad) y `containsSelectedVideos`
+    = ALL / NONE. No trae portada ni número de canciones. ytmusicapi no lo expone: `_send_request`.
     """
     yt = _get_ytmusic(require_auth=True)
     response = yt._send_request("playlist/get_add_to_playlist", {"videoIds": [video_id]})
     return [
-        r["playlistId"]
+        {"playlistId": r["playlistId"], "title": _text(r.get("title")), "privacy": r.get("privacy"),
+         "contains": r.get("containsSelectedVideos") == "ALL"}
         for r in _find_renderers(response, "playlistAddToOptionRenderer")
-        if isinstance(r, dict) and r.get("playlistId") and r.get("containsSelectedVideos") == "ALL"
+        if isinstance(r, dict) and r.get("playlistId")
     ]
+
+
+def get_playlists_containing(video_id: str) -> list[str]:
+    """Playlists propias que ya contienen la canción."""
+    return [o["playlistId"] for o in get_add_to_playlist_options(video_id) if o["contains"]]
 
 
 def get_liked_songs(limit: int = 5000) -> dict:
@@ -490,6 +540,7 @@ def create_playlist(title: str, description: str = "", privacy: str = "PRIVATE")
     result = _get_ytmusic(require_auth=True).create_playlist(title, description, privacy_status=privacy)
     if not isinstance(result, str):
         raise RuntimeError("YouTube Music no devolvió un playlistId")
+    invalidate_library_playlists()
     return {"playlistId": result, "title": title, "description": description, "privacy": privacy}
 
 
@@ -498,6 +549,7 @@ def add_song_to_playlist(playlist_id: str, video_id: str) -> dict:
     if isinstance(result, dict) and (
         result.get("status") == "STATUS_SUCCEEDED" or result.get("playlistEditResults")
     ):
+        _bump_track_count(playlist_id, 1)
         return {"success": True, "message": "Canción añadida correctamente"}
     return {"success": False, "message": "Error al añadir la canción"}
 
@@ -516,12 +568,14 @@ def remove_song_from_playlist(playlist_id: str, video_id: str, set_video_id: str
     result = yt.remove_playlist_items(playlist_id, [{"videoId": video_id, "setVideoId": set_video_id}])
     status = result.get("status") if isinstance(result, dict) else result
     if status == "STATUS_SUCCEEDED":
+        _bump_track_count(playlist_id, -1)
         return {"success": True, "message": "Canción eliminada de la playlist"}
     return {"success": False, "message": "Error al eliminar la canción"}
 
 
 def delete_playlist(playlist_id: str) -> dict:
     result = _get_ytmusic(require_auth=True).delete_playlist(playlist_id)
+    invalidate_library_playlists()
     status = result.get("status") if isinstance(result, dict) else result
     if status == "STATUS_SUCCEEDED" or (isinstance(result, dict) and "status" not in result and result):
         return {"success": True, "message": "Playlist eliminada correctamente"}
@@ -1408,6 +1462,7 @@ def create_playlist_with_items(title: str, description: str, privacy: str, video
     )
     if not isinstance(result, str):
         raise RuntimeError("YouTube Music no devolvió un playlistId")
+    invalidate_library_playlists()
     return {"playlistId": result, "title": title, "description": description, "privacy": privacy}
 
 
@@ -1416,6 +1471,7 @@ def edit_playlist(playlist_id: str, title: str | None = None, description: str |
     result = _get_ytmusic(require_auth=True).edit_playlist(
         playlist_id, title=title, description=description, privacyStatus=privacy
     )
+    invalidate_library_playlists()
     status = result.get("status") if isinstance(result, dict) else result
     return {"success": status == "STATUS_SUCCEEDED"}
 
