@@ -11,6 +11,7 @@ from datetime import date
 from ytmusicapi import YTMusic
 
 from services.auth import get_authenticated_ytmusic
+from services.users import with_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -647,7 +648,7 @@ def _warm_full(show_id: str) -> None:
         except Exception as e:
             logger.info("Lista completa de %s: %s", show_id, e)
 
-    threading.Thread(target=run, name=f"episodes-{show_id[:12]}", daemon=True).start()
+    threading.Thread(target=with_current_user(run), name=f"episodes-{show_id[:12]}", daemon=True).start()
 
 
 def get_podcast_details(podcast_id: str, all_episodes: bool = False) -> dict:
@@ -758,7 +759,7 @@ def _with_channel_podcasts(channel_id: str, data: dict) -> list[dict]:
 
     # A la vez (uno a uno eran >10 s en canales con muchos podcasts); en el orden del canal
     with ThreadPoolExecutor(max_workers=4) as pool:
-        lists = list(pool.map(podcast_episodes, (data.get("podcasts") or [])[:10]))
+        lists = list(pool.map(with_current_user(podcast_episodes), (data.get("podcasts") or [])[:10]))
     for extra in lists:
         for e in extra:
             if e.get("videoId") and e["videoId"] not in seen:

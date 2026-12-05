@@ -23,6 +23,7 @@ from routers import (
     passkeys,
     podcasts,
     recognize,
+    register,
     search,
     stream,
     subsonic,
@@ -149,7 +150,18 @@ def _info() -> dict:
         "ytdlp_version": ytdlp_version(),
         "auth_required": bool(config.API_TOKEN),
         "multi_user": bool(config.API_TOKEN),
+        # 1.4.22: «invite» (solo con invitación) u «open» (cualquiera puede crear cuenta)
+        "registration": _registration_mode(),
     }
+
+
+def _registration_mode() -> str | None:
+    from services import invites
+
+    try:
+        return invites.mode() if invites.available() else None
+    except Exception:
+        return None
 
 
 @app.get("/api/health", tags=["meta"])
@@ -167,6 +179,7 @@ app.include_router(connect.ws_router)  # el WS resuelve el token del query param
 app.include_router(party.public_router)
 app.include_router(feeds.public_router)
 app.include_router(passkeys.public_router)
+app.include_router(register.public_router)
 app.include_router(subsonic.info_router, dependencies=protected)
 # /rest/* usa la autenticación propia de Subsonic (u/p, u/t/s o apiKey)
 app.include_router(subsonic.router)

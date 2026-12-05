@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import db
+from services.users import with_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -111,12 +112,12 @@ def ensure(video_ids: list[str], wait: int = 0) -> None:
     now_ids, later = missing[:wait], missing[wait:]
     if now_ids:
         with ThreadPoolExecutor(max_workers=_SYNC_WORKERS) as pool:
-            list(pool.map(fetch, now_ids))
+            list(pool.map(with_current_user(fetch), now_ids))
     with _lock:
         queue = [v for v in later if v not in _pending]
         _pending.update(queue)
     for v in queue:
-        _bg.submit(_fetch_bg, v)
+        _bg.submit(with_current_user(_fetch_bg), v)
 
 
 STALE = 30 * 24 * 3600  # las reproducciones cambian: se refrescan en segundo plano cada mes
@@ -140,7 +141,7 @@ def stats(video_ids: list[str], wait: int = 40) -> dict[str, dict]:
         queue = [v for v in stale if v not in _pending]
         _pending.update(queue)
     for v in queue:
-        _bg.submit(_fetch_bg, v)
+        _bg.submit(with_current_user(_fetch_bg), v)
     return out
 
 

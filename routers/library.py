@@ -35,16 +35,16 @@ class DownloadPlaylistRequest(BaseModel):
     media: Literal["audio", "video"] = "audio"
 
 
-MAX_ACTIVE_JOBS_PER_USER = 10
-
-
 def _check_job_quota() -> None:
+    """Límites del usuario (descargas a la vez, canciones por día, GB por mes): ver services/limits."""
+    from services import limits
     from services.users import current_user
 
-    name = current_user().name
-    active = [j for j in jobs.list_jobs() if j.get("user") == name and j["status"] in ("queued", "running")]
-    if len(active) >= MAX_ACTIVE_JOBS_PER_USER:
-        raise HTTPException(status_code=429, detail="Tienes demasiadas descargas en cola; espera a que terminen")
+    me = current_user()
+    try:
+        limits.check_submit(me, jobs.active_count(me.id))
+    except limits.LimitReached as e:
+        raise HTTPException(status_code=429, detail=str(e))
 
 
 class SyncPlaylistRequest(BaseModel):

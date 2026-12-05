@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from security import require_admin
-from services import notify, schedules, sponsorblock, users
+from services import invites, limits, notify, schedules, sponsorblock, users
 
 router = APIRouter(tags=["admin"])
 admin_only = [Depends(require_admin)]
@@ -22,7 +22,91 @@ class CreateUserBody(BaseModel):
 
 @router.get("/api/users", dependencies=admin_only)
 def list_users():
-    return {"users": users.list_users(), "multi_user_available": users.config.API_TOKEN != ""}
+    out = []
+    for u in users.list_users():
+        builtin_admin = u["builtin"] or u["is_admin"]
+        out.append({**u, "usage": limits.usage(u["id"]),
+                    "limits": None if builtin_admin else {**limits.defaults(), **limits.overrides(u["id"])},
+                    "limit_overrides": {} if builtin_admin else limits.overrides(u["id"])})
+    return {"users": out, "multi_user_available": users.config.API_TOKEN != "",
+            "registration": invites.mode(), "limit_defaults": limits.defaults()}
+
+
+# ---------- límites ----------
+
+
+class LimitsBody(BaseModel):
+    active_jobs: Optional[int] = Field(None, ge=0)
+    tracks_day: Optional[int] = Field(None, ge=0)
+    gb_month: Optional[int] = Field(None, ge=0)
+
+
+@router.put("/api/limits", dependencies=admin_only)
+def put_limit_defaults(body: LimitsBody):
+    """Límites por defecto de los usuarios que no son administradores (0 = sin límite)."""
+    return limits.save_defaults(body.model_dump(exclude_none=True))
+
+
+@router.put("/api/users/{user_id}/limits", dependencies=admin_only)
+def put_user_limits(user_id: str, body: dict):
+    """Cambia los límites de un usuario; un campo a null vuelve al valor por defecto."""
+    if not users.user_by_id(user_id) or user_id in (users.ADMIN_ID, users.DEFAULT_ID):
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    try:
+        return {"overrides": limits.save_overrides(user_id, {k: body.get(k) for k in limits.DEFAULTS if k in body})}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# ---------- registro e invitaciones ----------
+
+
+class RegistrationBody(BaseModel):
+    mode: Literal["invite", "open"]
+
+
+@router.put("/api/settings/registration", dependencies=admin_only)
+def put_registration(body: RegistrationBody):
+    return {"mode": invites.set_mode(body.mode)}
+
+
+class InviteBody(BaseModel):
+    note: str = Field("", max_length=80)
+    days: int = Field(7, ge=1, le=invites.MAX_DAYS)
+    max_uses: int = Field(1, ge=0, le=1000)
+
+
+@router.get("/api/invites", dependencies=admin_only)
+def list_invites():
+    return {"invites": invites.list_all(), "mode": invites.mode(), "available": invites.available()}
+
+
+@router.post("/api/invites", dependencies=admin_only, status_code=201)
+def create_invite(body: InviteBody):
+    """El código solo se devuelve ahora: la app arma con él el enlace y el QR."""
+    try:
+        invite, code = invites.create(body.note, body.days, body.max_uses, users.current_user().id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"invite": invite, "code": code}
+
+
+@router.post("/api/invites/{invite_id}/revoke", dependencies=admin_only)
+def revoke_invite(invite_id: str):
+    try:
+        invites.revoke(invite_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Invitación no encontrada")
+    return {"success": True}
+
+
+@router.delete("/api/invites/{invite_id}", dependencies=admin_only)
+def delete_invite(invite_id: str):
+    try:
+        invites.delete(invite_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Invitación no encontrada")
+    return {"success": True}
 
 
 @router.post("/api/users", dependencies=admin_only, status_code=201)
@@ -164,6 +248,7 @@ class ServerSettingsBody(BaseModel):
     download_video_height: Optional[int] = Field(None, ge=144, le=2160)
     stream_format: Optional[str] = Field(None, max_length=8)
     stream_premium: Optional[bool] = None
+    premium_own: Optional[bool] = None
 
 
 class RecognizeSettingsBody(BaseModel):

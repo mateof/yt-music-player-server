@@ -27,6 +27,8 @@ SERVER_DEFAULTS = {
     # Reproducción (1.4.14): formato del audio (m4a/opus) y, con YouTube Music Premium, la cuenta
     # con la que se pide el audio en alta calidad (ver services/premium.py)
     "stream_format": "m4a", "stream_premium": False, "stream_premium_user": None,
+    # 1.4.22: cada usuario puede usar su propia cuenta Premium (si la tiene y lo elige)
+    "premium_own": False,
 }
 MAX_PARALLEL_DOWNLOADS = 4
 
@@ -77,6 +79,8 @@ def save_server_settings(changes: dict) -> dict:
             current["stream_premium"], current["stream_premium_user"] = True, user.id
         else:
             current["stream_premium"], current["stream_premium_user"] = False, None
+    if changes.get("premium_own") is not None:
+        current["premium_own"] = bool(changes["premium_own"])
     if changes.get("parallel_downloads") is not None:
         current["parallel_downloads"] = max(1, min(MAX_PARALLEL_DOWNLOADS, int(changes["parallel_downloads"])))
     if changes.get("default_country"):

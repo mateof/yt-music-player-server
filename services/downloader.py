@@ -117,7 +117,9 @@ def _extract(video_id: str, opts: dict, download: bool, premium_prefix: str = ""
 
 
 def _stream_key(video_id: str, compat: str | None) -> str:
-    return f"{video_id}|{stream_format(compat)}|{'p' if _premium_user() else ''}"
+    # Con Premium, la URL es de esa cuenta: no se reparte a quien no la usa
+    premium = _premium_user()
+    return f"{video_id}|{stream_format(compat)}|{'p:' + premium if premium else ''}"
 
 
 def get_audio_stream_url(video_id: str, compat: str | None = None) -> dict:

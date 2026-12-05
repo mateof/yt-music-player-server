@@ -157,7 +157,7 @@ def run_now(schedule_id: str) -> dict:
         reset_current_user(token)
     job = jobs.submit(
         schedule["name"], pending, job_type="sync",
-        source={"type": "schedule", "schedule_id": schedule_id}, user=user.name,
+        source={"type": "schedule", "schedule_id": schedule_id}, user=user.name, user_id=user.id,
         media=schedule["media"],
     )
     db.execute("UPDATE schedules SET last_run=?, last_job_id=? WHERE id=?", (db.now_iso(), job.id, schedule_id))

@@ -6,8 +6,11 @@ de esa cuenta: él mismo detecta la suscripción y usa los clientes que sirven e
 
 - `check(user)` comprueba si la cuenta conectada de un usuario tiene Premium: se extrae una canción
   con sus cookies y se mira si aparecen los formatos 141/774. Se guarda el resultado (un día).
-- Si el administrador lo activa (Ajustes → Servidor), el servidor pide el audio con la cuenta de ese
-  usuario para todos (reproducción, caché y descargas). Si falla (cookies caducadas…), sin sesión.
+- Compartido: si el administrador lo activa (Ajustes → Servidor), el servidor pide el audio con la
+  cuenta de ese usuario para todos (reproducción, caché y descargas).
+- Propio (1.4.22): si el administrador lo permite, cada usuario puede usar su propia cuenta Premium
+  (Ajustes → Reproducción). Tiene prioridad sobre la compartida.
+- Si falla (cookies caducadas…), sin sesión.
 
 Nunca se registran las cookies.
 """
@@ -76,11 +79,31 @@ def cookiefile(user_id: str | None):
             pass
 
 
+USE_KEY = "premium_use"
+
+
+def wants_own(user: User) -> bool:
+    """El usuario ha elegido usar su propia cuenta Premium."""
+    return bool(db.get_setting(USE_KEY, False, scope=user.id))
+
+
+def set_wants_own(user: User, use: bool) -> None:
+    db.set_setting(USE_KEY, bool(use), scope=user.id)
+
+
 def active_user() -> str | None:
-    """Usuario cuya cuenta Premium usa el servidor para el audio (None = sin sesión)."""
+    """Usuario cuya cuenta Premium se usa para el audio de esta petición (None = sin sesión).
+
+    Primero la propia (si el admin lo permite, el usuario lo ha elegido y su cuenta tiene Premium);
+    si no, la compartida por el administrador.
+    """
     from services.sponsorblock import server_settings
+    from services.users import current_user
 
     s = server_settings()
+    me = current_user()
+    if s.get("premium_own") and wants_own(me) and (cached_status(me) or {}).get("available") and cookie_string(me.id):
+        return me.id
     if not s.get("stream_premium") or not s.get("stream_premium_user"):
         return None
     return s["stream_premium_user"] if cookie_string(s["stream_premium_user"]) else None
