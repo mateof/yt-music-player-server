@@ -1,0 +1,77 @@
+# Despliegue para Internet: Caddy (HTTPS automático con Let's Encrypt) delante de la app.
+#
+#   1. Apunta tu dominio (registro A/AAAA) a este servidor y abre los puertos 80 y 443.
+#   2. Crea un .env con:
+#        DOMAIN=musica.tudominio.com
+#        API_TOKEN=<openssl rand -hex 32>
+#   3. docker compose -f docker-compose.caddy.yml up -d
+#
+# La app no publica ningún puerto: solo Caddy le habla, por una red interna con IPs fijas, así que
+# FORWARDED_ALLOW_IPS apunta exactamente a Caddy y nadie puede falsear su IP.
+
+services:
+  caddy:
+    image: caddy:2
+    container_name: yt-music-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - DOMAIN=${DOMAIN:?Define DOMAIN en .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      yt-music:
+        ipv4_address: 172.30.0.2
+    security_opt:
+      - no-new-privileges:true
+
+  yt-music-api:
+    image: ghcr.io/mateof/yt-music-player-server:latest
+    container_name: yt-music-api
+    restart: unless-stopped
+    # Sin "ports": solo se llega a través de Caddy
+    volumes:
+      - ./data:/app/data
+      - ./userdata:/app/userdata
+    environment:
+      - TZ=Europe/Madrid
+      - API_TOKEN=${API_TOKEN:?Define un API_TOKEN largo en .env}
+      - FORWARDED_ALLOW_IPS=172.30.0.2
+      - PASSKEY_ORIGINS=${PASSKEY_ORIGINS:-https://mateof.github.io}
+      - SUBSONIC_PASSWORD=${SUBSONIC_PASSWORD:-}
+      - LASTFM_API_KEY=${LASTFM_API_KEY:-}
+      - LASTFM_API_SECRET=${LASTFM_API_SECRET:-}
+      - ACOUSTID_API_KEY=${ACOUSTID_API_KEY:-}
+      - BACKUP_INTERVAL_HOURS=${BACKUP_INTERVAL_HOURS:-24}
+      - BACKUP_KEEP=${BACKUP_KEEP:-7}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+    networks:
+      yt-music:
+        ipv4_address: 172.30.0.3
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+    pids_limit: 512
+
+networks:
+  yt-music:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  caddy_data:
+  caddy_config:

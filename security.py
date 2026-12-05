@@ -10,11 +10,17 @@ VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
 async def require_api_key(request: Request):
-    """Dependencia global: identifica al usuario por X-API-Key o ?api_key=.
+    """Dependencia global: identifica al usuario por X-API-Key (o ?api_key= solo para medios).
+
+    - En la URL (`?api_key=`) solo valen tokens de medios (caducan y solo sirven para audio, carátulas
+      y descargas) o, para clientes antiguos, el token de verdad en esas mismas rutas de medios (GET).
+      Las URLs acaban en logs de proxies e historiales: el token de verdad no debe ir en ellas.
+    - Un API_TOKEN corto (< 24 caracteres) solo vale desde la red local.
 
     Es async para que el usuario (contextvar) se propague a los endpoints
     síncronos que FastAPI ejecuta en el threadpool.
     """
+    import config
     from services import hardening, media_tokens, users
     from services.ratelimit import client_ip
 
@@ -25,14 +31,16 @@ async def require_api_key(request: Request):
     if not header and query and media_tokens.is_media_token(query):
         # Token de medios: solo audio/carátulas/descargas, caduca y no sirve para nada más
         user = media_tokens.verify(query, request.method, request.url.path)
+    elif not header and query and not (request.method in ("GET", "HEAD") and media_tokens.is_media_path(request.url.path)):
+        raise HTTPException(status_code=401, detail="El token va en la cabecera X-API-Key, no en la URL")
     else:
         user = users.resolve_token(provided)
     if user is None:
         if provided:
             hardening.record_auth_failure(ip, "api")
         raise HTTPException(status_code=401, detail="API key inválida o ausente")
-    if provided:
-        hardening.auth_guard.success(ip)
+    if user.id == users.ADMIN_ID and provided == config.API_TOKEN and hardening.weak_secret_outside_lan(request.client.host if request.client else None, provided):
+        raise HTTPException(status_code=401, detail="API_TOKEN demasiado corto: solo se acepta desde la red local")
     request.state.user = user
     users.set_current_user(user)
     return user

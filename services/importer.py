@@ -76,8 +76,11 @@ def _track(title, artist="", album=None, duration=None) -> dict | None:
 _MAX_PAGE = 8 * 1024 * 1024
 
 
+_FETCH_HOSTS = {"music.apple.com", "open.spotify.com"}
+
+
 def _fetch(url: str) -> str:
-    """Página de Apple Music: cada salto de redirección se comprueba (nada de otros hosts)."""
+    """Página de Apple Music o Spotify: cada salto de redirección se comprueba (nada de otros hosts)."""
     from urllib.parse import urljoin
 
     if "://" not in url:
@@ -85,7 +88,7 @@ def _fetch(url: str) -> str:
     try:
         with httpx.Client(headers={"User-Agent": USER_AGENT, "Accept-Language": "en"}, timeout=15) as client:
             for _ in range(4):
-                if urlparse(url).scheme != "https" or urlparse(url).hostname != "music.apple.com":
+                if urlparse(url).scheme != "https" or urlparse(url).hostname not in _FETCH_HOSTS:
                     raise ImportFailed("Enlace no soportado: usa Spotify, Apple Music o YouTube")
                 with client.stream("GET", url) as r:
                     if r.is_redirect and r.headers.get("location"):

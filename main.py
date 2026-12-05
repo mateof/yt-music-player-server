@@ -30,6 +30,7 @@ from routers import (
     system,
 )
 from security import require_api_key
+from services import audit as audit_service
 from services.cache import cleanup_cache
 from services.downloader import TMP_DIR, ytdlp_version
 from services.youtube_music import AuthRequiredError
@@ -47,6 +48,11 @@ _status.install_error_buffer()
 async def lifespan(app: FastAPI):
     config.USERDATA_DIR.mkdir(parents=True, exist_ok=True)
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # Credenciales (cookies de YouTube, base de datos, copias): solo para el usuario que corre la app
+    try:
+        config.USERDATA_DIR.chmod(0o700)
+    except OSError:
+        pass
     # Clave del admin generada desde la app (sustituye a API_TOKEN)
     from services import admin_key
 
@@ -171,9 +177,11 @@ def health():
 
 
 protected = [Depends(require_api_key)]
+# Administración: cada cambio queda en el registro de seguridad (services/audit.py)
+audited = [*protected, Depends(audit_service.admin_actions)]
 for r in (search, stream, auth, library, local, podcasts, cache, jobs, me, admin,
           connect, party, importer, feeds, recognize, system, passkeys):
-    app.include_router(r.router, dependencies=protected)
+    app.include_router(r.router, dependencies=audited if r in (admin, system, cache) else protected)
 # Rutas públicas (tienen su propio control: código de fiesta, clave de feed, WebAuthn) con límite por IP
 app.include_router(connect.ws_router)  # el WS resuelve el token del query param a mano
 app.include_router(party.public_router)

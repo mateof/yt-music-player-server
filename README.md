@@ -74,8 +74,8 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `API_TOKEN` | *(empty)* | If set, every `/api/*` route except `/api/health` requires `X-API-Key: <token>` or `?api_key=<token>`. Use a long random value (24+ characters; `openssl rand -hex 32`). It is the token of the `admin` user and is required to create more users. **Recommended whenever the port is reachable from a network.** |
-| `SUBSONIC_PASSWORD` | *(generated)* | Fixed Subsonic password for `admin`. Otherwise each user gets a generated one (see *Settings → Subsonic* in the frontend). |
+| `API_TOKEN` | *(empty)* | If set, every `/api/*` route except `/api/health` requires `X-API-Key: <token>`. Use a long random value (24+ characters; `openssl rand -hex 32`): since 1.4.23 a shorter one is **only accepted from the local network**. It is the token of the `admin` user and is required to create more users. **Required whenever the port is reachable from a network.** |
+| `SUBSONIC_PASSWORD` | *(generated)* | Fixed Subsonic password for `admin`. Otherwise each user gets a generated one (see *Settings → Subsonic* in the frontend). Since 1.4.23, if it is shorter than 16 characters it only works from the local network. |
 | `LASTFM_API_KEY` / `LASTFM_API_SECRET` | *(empty)* | Enables Last.fm scrobbling ([create an API account](https://www.last.fm/api/account/create)). ListenBrainz only needs the user token. |
 | `DISABLE_SCHEDULER` | *(empty)* | `1` disables scheduled syncs, the periodic cookie check, automatic backups and the cleanup of expired parties. |
 | `ACOUSTID_API_KEY` | *(empty)* | Enables song recognition ([get a free key](https://acoustid.org/new-application)). Since 1.3.2 an admin can also set it in the frontend (*Settings → Server*); the variable wins if both are set. Also needs Chromaprint (`fpcalc` or FFmpeg with Chromaprint; included in the Docker image). |
@@ -88,14 +88,35 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 | `LOG_LEVEL` | `INFO` | Python log level |
 | `PUID` / `PGID` | `1000` | (Docker) owner of the volumes; the app runs as this unprivileged user |
 | `ALLOWED_NETWORKS` | *(empty = any)* | Comma-separated CIDRs allowed to use the API (e.g. `192.168.1.0/24,100.64.0.0/10` for LAN + Tailscale). Others get 403. |
-| `FORWARDED_ALLOW_IPS` | private ranges (Docker image) | IPs/CIDRs of the reverse proxy whose `X-Forwarded-For` is trusted. Never `*`: anyone could fake their IP and dodge the lockout. |
-| `MAX_AUTH_FAILURES` / `AUTH_LOCKOUT_SECONDS` | `10` / `900` | Failed logins (API key, Subsonic, WebSocket, party code) per IP within 10 min before that IP is blocked. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` | Exact IP of the reverse proxy (as the container sees it) whose `X-Forwarded-For` is trusted. Never `*` or whole private ranges: with Docker, Internet traffic can arrive from the Docker network's IP, and then anyone could fake their IP, dodge the lockout or look like the local network. See [`deploy/docker-compose.caddy.yml`](deploy/docker-compose.caddy.yml). |
+| `MAX_AUTH_FAILURES` / `AUTH_LOCKOUT_SECONDS` | `10` / `900` | Failed logins (API key, Subsonic, WebSocket, passkey, party code) per IP (IPv6: per /64) within 10 min before that IP is blocked. A successful login no longer resets the count. Subsonic also counts per account: after 3× that many failures the account is locked for clients outside the local network. |
 | `ALLOW_OPEN_PUBLIC` | *(empty)* | Without `API_TOKEN` the API only answers the local network; `1` opens it to anyone (not recommended). |
 | `ENABLE_DOCS` | *(empty)* | `1` publishes `/docs`, `/redoc` and `/openapi.json` (off by default). |
 | `MAX_BODY_MB` | `16` | Maximum request body (backup uploads allow 1.1 GB, Subsonic 1 MB). |
 | `MAX_PARALLEL_MP3` | `4` | Audio conversions (any format) running at once. Server playlist downloads also follow *Settings → Server → Songs at once* (1–4, default 2). |
 
 ### Security
+
+**Exposing the server to the Internet:** use [`deploy/docker-compose.caddy.yml`](deploy/docker-compose.caddy.yml)
+(Caddy with automatic HTTPS in front, the app without a published port and `FORWARDED_ALLOW_IPS` pointing
+exactly to Caddy), a long `API_TOKEN`, and keep sign-up as *invite only*.
+
+Since 1.4.23:
+
+- **Tokens in URLs:** the real token is only accepted in the `X-API-Key` header. In URLs (`?api_key=`) only
+  media tokens work, plus (for older apps) the real token on read-only media routes. The Connect WebSocket
+  receives the token in its first message (`{"type": "auth", "token": …}`) instead of the URL.
+- **Short secrets:** an `API_TOKEN` under 24 characters or a `SUBSONIC_PASSWORD` under 16 only work from the
+  local network.
+- **Security log:** failed logins, lockouts, sign-ups, passkey logins and every change made by an admin
+  (users, invites, limits, settings, backups, restart, yt-dlp…) are stored (last 5000) and logged to the
+  `audit` logger. *Server status → Security → Security log*; `GET /api/admin/audit`.
+- **Logs:** feed keys (in the path), `invite` and `ticket` are redacted too.
+- **Data between users:** the schedules list is admin-only, and non-admins don't see who shares Premium.
+- **Party codes:** 8 characters, and wrong codes count as failed logins on every guest route.
+- **Files:** `userdata/` (cookies, database, backups) is set to `700`.
+- **Container:** the compose files publish the port only on `127.0.0.1` and add `no-new-privileges`,
+  `cap_drop: ALL` (with just what the entrypoint needs) and a process limit.
 
 Since 1.4.0:
 

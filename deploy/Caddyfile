@@ -1,0 +1,14 @@
+# Proxy inverso con HTTPS automático para YT Music Player (ver docker-compose.caddy.yml)
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Caddy sustituye X-Forwarded-For por la IP real del cliente (no se fía de lo que mande)
+	reverse_proxy yt-music-api:8000
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	# Sin directiva «log», Caddy no guarda logs de acceso (las URLs de audio llevan tokens de medios)
+}

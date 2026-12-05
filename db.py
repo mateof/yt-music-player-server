@@ -227,6 +227,19 @@ SCHEMA = [
         PRIMARY KEY (user_id, period)
     )
     """,
+    # 1.4.23: registro de seguridad (ver services/audit.py)
+    """
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        action TEXT NOT NULL,
+        ok INTEGER NOT NULL DEFAULT 1,
+        user_id TEXT,
+        user_name TEXT,
+        ip TEXT,
+        detail TEXT
+    )
+    """,
 ]
 
 

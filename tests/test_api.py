@@ -7,7 +7,9 @@ def test_health_public_and_token_required(app_env):
     assert r.status_code == 200 and r.json()["auth_required"] is True
     assert client.get("/api/local/playlists").status_code == 401
     assert client.get("/api/local/playlists", headers={"X-API-Key": "secreto"}).status_code == 200
-    assert client.get("/api/local/playlists?api_key=secreto").status_code == 200
+    # 1.4.23: el token de verdad ya no vale en la URL de la API (solo en rutas de medios)
+    assert client.get("/api/local/playlists?api_key=secreto").status_code == 401
+    assert client.get("/api/local/playlists", headers={"X-API-Key": "secreto"}).status_code == 200
     assert client.get("/api/local/playlists?api_key=malo").status_code == 401
 
 

@@ -52,12 +52,15 @@ def test_lockout_after_failed_keys(env):
     assert c.get("/api/me", headers=ADMIN).status_code == 200
 
 
-def test_success_resets_failures(env):
+def test_success_does_not_reset_failures(env):
+    """Antes un acceso correcto borraba los fallos: alternando 9 malos y 1 bueno se probaba sin fin."""
     c, _ = env
-    for _ in range(3):
-        for i in range(5):
-            c.get("/api/me", headers={"X-API-Key": f"typo-{i}"})
-        assert c.get("/api/me", headers=ADMIN).status_code == 200
+    for i in range(5):
+        c.get("/api/me", headers={"X-API-Key": f"typo-{i}"})
+    assert c.get("/api/me", headers=ADMIN).status_code == 200
+    for i in range(5):
+        c.get("/api/me", headers={"X-API-Key": f"typo2-{i}"})
+    assert c.get("/api/me", headers=ADMIN).status_code == 429
 
 
 def test_subsonic_failures_count(env):

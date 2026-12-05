@@ -28,6 +28,7 @@ def app_env(tmp_path, monkeypatch):
         monkeypatch.setattr(notify, "send_event", lambda *a, **k: None)
         monkeypatch.setattr(jobs, "_store_loudness", lambda video_id: None)
 
-        return TestClient(main.app), tmp_path / "data"
+        # Como un cliente de la red local (ya no vale el texto «testclient» como IP local)
+        return TestClient(main.app, client=("127.0.0.1", 50000)), tmp_path / "data"
 
     return _make
