@@ -79,15 +79,21 @@ class RateRequest(BaseModel):
 
 
 @router.get("/playlists")
-def library_playlists(limit: int = Query(500, ge=1, le=1000)):
-    return {"playlists": get_library_playlists(limit=limit)}
+def library_playlists(limit: int = Query(500, ge=1, le=1000), fresh: bool = Query(False)):
+    """Playlists de la biblioteca (guardadas un rato en el servidor; `fresh=true` las vuelve a pedir)."""
+    return {"playlists": get_library_playlists(limit=limit, fresh=fresh)}
 
 
 @router.get("/playlists/containing/{video_id}")
 def library_playlists_containing(video_id: str):
-    """Ids de las playlists propias que ya tienen la canción (para el diálogo «Añadir a playlist»)."""
+    """Para el diálogo «Añadir a playlist»: ids de las playlists que ya tienen la canción y todas
+    aquellas en las que se puede guardar (id, título, privacidad; sin portada)."""
     validate_video_id(video_id)
-    return {"playlistIds": yt.get_playlists_containing(video_id)}
+    options = yt.get_add_to_playlist_options(video_id)
+    return {
+        "playlistIds": [o["playlistId"] for o in options if o["contains"]],
+        "playlists": [{k: o[k] for k in ("playlistId", "title", "privacy")} for o in options],
+    }
 
 
 @router.get("/liked-songs")
