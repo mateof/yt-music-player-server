@@ -231,17 +231,40 @@ _update = {"status": "idle", "log": "", "version": None, "restart_required": Fal
 _update_lock = threading.Lock()
 
 
+def _dist_infos(name: str) -> list[tuple[str, Path]]:
+    """dist-info de `name` en _pylib, la más reciente primero.
+
+    `pip install --target --upgrade` sustituye el paquete pero deja los dist-info de versiones
+    anteriores (tienen otro nombre), así que puede haber varios."""
+    found = []
+    for dist in config.PYLIB_DIR.glob(f"{name}-*.dist-info"):
+        m = re.fullmatch(rf"{re.escape(name)}-(.+)\.dist-info", dist.name)
+        if m:
+            found.append((m.group(1), dist))
+    return sorted(found, key=lambda f: _vtuple(f[0]), reverse=True)
+
+
+def _prune_old_dists(name: str) -> None:
+    for _version, dist in _dist_infos(name)[1:]:
+        shutil.rmtree(dist, ignore_errors=True)
+
+
 def _pylib_version() -> str | None:
-    for dist in config.PYLIB_DIR.glob("yt_dlp-*.dist-info"):
-        m = re.match(r"yt_dlp-(.+)\.dist-info", dist.name)
+    # La del propio paquete instalado manda (es la que se cargará al reiniciar)
+    try:
+        text = (config.PYLIB_DIR / "yt_dlp" / "version.py").read_text(encoding="utf-8")
+        m = re.search(r"^__version__\s*=\s*['\"]([^'\"]+)['\"]", text, re.M)
         if m:
             return m.group(1)
-    return None
+    except OSError:
+        pass
+    dists = _dist_infos("yt_dlp")
+    return dists[0][0] if dists else None
 
 
 def _ejs_requirement() -> str:
     """Versión de yt-dlp-ejs que exige el yt-dlp instalado (extra [default])."""
-    for dist in config.PYLIB_DIR.glob("yt_dlp-*.dist-info"):
+    for _version, dist in _dist_infos("yt_dlp")[:1]:
         try:
             meta = (dist / "METADATA").read_text(encoding="utf-8")
         except OSError:
@@ -267,7 +290,7 @@ def _run_update() -> None:
         # --no-deps: el resto de dependencias de [default] (websockets, certifi, requests…) ya están en
         # la imagen y sobrescribirlas delante en sys.path podría romper uvicorn/httpx. yt-dlp-ejs sí va
         # acoplado a la versión de yt-dlp, así que se instala con la versión exacta que pide.
-        for args in (["yt-dlp"], None):
+        for args, dist_name in ((["yt-dlp"], "yt_dlp"), (None, "yt_dlp_ejs")):
             if args is None:
                 args = [_ejs_requirement()]
             proc = _pip(args)
@@ -276,6 +299,7 @@ def _run_update() -> None:
                 log.append(proc.stderr[-4000:])
             if proc.returncode != 0:
                 raise RuntimeError(f"pip terminó con código {proc.returncode}")
+            _prune_old_dists(dist_name)
         _update.update(status="done", version=_pylib_version(), restart_required=True)
         logger.info("yt-dlp actualizado a %s (requiere reinicio)", _update["version"])
     except Exception as e:
