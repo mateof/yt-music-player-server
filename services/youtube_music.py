@@ -583,6 +583,40 @@ def delete_playlist(playlist_id: str) -> dict:
     return {"success": False, "message": "Error al eliminar la playlist"}
 
 
+def can_save_playlist(playlist_id: str) -> bool:
+    """Listas que YouTube Music deja guardar en la biblioteca: no los mixes/radios (RD…, salvo las
+    playlists oficiales RDCLAK…) ni las especiales (Me gusta, episodios, Ver más tarde)."""
+    if not playlist_id or playlist_id in ("LM", "SE", "LL", "WL"):
+        return False
+    return playlist_id.startswith("RDCLAK") or not playlist_id.startswith("RD")
+
+
+def get_playlist_saved(playlist_id: str) -> dict:
+    """¿Está la playlist en la biblioteca? `saved` None sin sesión; `owned` si es una playlist propia.
+
+    YouTube no lo dice en la página de la playlist de forma fiable: se mira la lista de la
+    biblioteca (que se guarda un rato en el servidor).
+    """
+    if get_authenticated_ytmusic() is None:
+        return {"playlistId": playlist_id, "saved": None, "owned": False, "canSave": False}
+    match = next((p for p in get_library_playlists() if p.get("playlistId") == playlist_id), None)
+    owned = bool(match and match.get("owned"))
+    return {"playlistId": playlist_id, "saved": match is not None, "owned": owned,
+            "canSave": not owned and can_save_playlist(playlist_id)}
+
+
+def set_playlist_saved(playlist_id: str, saved: bool) -> dict:
+    """Guardar (o quitar) en la biblioteca una playlist de otro, como el botón de YouTube Music."""
+    if not can_save_playlist(playlist_id):
+        raise ValueError("Esta lista no se puede guardar en la biblioteca")
+    # Las propias ya están en la biblioteca: «quitarlas» así no tiene sentido (se borran con DELETE)
+    if any(p.get("playlistId") == playlist_id and p.get("owned") for p in get_library_playlists()):
+        raise ValueError("Es una playlist tuya")
+    _get_ytmusic(require_auth=True).rate_playlist(playlist_id, "LIKE" if saved else "INDIFFERENT")
+    invalidate_library_playlists()
+    return {"playlistId": playlist_id, "saved": saved}
+
+
 def rate_song(video_id: str, rating: str) -> dict:
     from ytmusicapi.models.content.enums import LikeStatus
 
@@ -910,12 +944,20 @@ def _format_channel_episode(episode: dict, channel_name: str) -> dict:
 
 
 def _format_playlist(playlist: dict) -> dict:
-    return {
+    # `owned` falso: playlist de otro guardada en la biblioteca (no se puede editar ni añadirle canciones)
+    owned = playlist.get("owned", True) is not False
+    data = {
         "playlistId": playlist.get("playlistId"),
         "title": playlist.get("title", "Unknown Playlist"),
         "thumbnail": _thumb(playlist),
         "trackCount": playlist.get("count", 0),
+        "owned": owned,
     }
+    # El subtítulo de las ajenas es «Autor • N canciones»
+    parts = [p.strip() for p in str(playlist.get("description") or "").split("•")]
+    if not owned and len(parts) > 1 and parts[0]:
+        data["author"] = parts[0]
+    return data
 
 
 def _format_podcast(podcast: dict) -> dict:
