@@ -1,5 +1,6 @@
 """Biblioteca de YouTube Music y descargas de playlists al servidor."""
 
+import re
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -200,6 +201,38 @@ def remove_song(playlist_id: str, video_id: str, setVideoId: Optional[str] = Que
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("message", "Error desconocido"))
     return result
+
+
+_PLAYLIST_ID = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
+
+
+def _playlist_id(playlist_id: str) -> str:
+    if not _PLAYLIST_ID.match(playlist_id):
+        raise HTTPException(status_code=400, detail="playlistId inválido")
+    return playlist_id
+
+
+@router.get("/playlist/{playlist_id}/library")
+def playlist_saved(playlist_id: str):
+    """¿Está la playlist en la biblioteca? (`saved` None sin sesión de YouTube Music; `owned` si es tuya)."""
+    return yt.get_playlist_saved(_playlist_id(playlist_id))
+
+
+@router.put("/playlist/{playlist_id}/library")
+def save_playlist(playlist_id: str):
+    """Guardar en la biblioteca una playlist de otro (como «Guardar en la biblioteca» de YouTube Music)."""
+    try:
+        return yt.set_playlist_saved(_playlist_id(playlist_id), True)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.delete("/playlist/{playlist_id}/library")
+def unsave_playlist(playlist_id: str):
+    try:
+        return yt.set_playlist_saved(_playlist_id(playlist_id), False)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.delete("/playlist/{playlist_id}")
