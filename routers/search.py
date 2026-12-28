@@ -179,6 +179,15 @@ def song_album(video_id: str):
     return {"album": albums.get(video_id)}
 
 
+@router.get("/song/{video_id}/versions")
+def song_versions(video_id: str):
+    """Versiones de otros artistas, remixes, directos, acústicos e instrumentales de la canción, por grupos."""
+    from services import song_versions as versions
+
+    validate_video_id(video_id)
+    return versions.get(video_id)
+
+
 @router.post("/songs/years")
 def songs_years(body: SongStatsRequest):
     """Año de cada canción para las listas (los de los créditos; se guardan: solo la primera vez cuesta)."""
